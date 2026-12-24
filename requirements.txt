@@ -1,0 +1,1 @@
+instagrapi @ git+https://github.com/clickmamaheti-prog/instagrapi.git
