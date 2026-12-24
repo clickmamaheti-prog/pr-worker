@@ -57,6 +57,11 @@ if [ "$CHECK_ONLY" = 1 ]; then
   command -v git >/dev/null 2>&1 && say "git      : ada" || say "git      : belum ada"
   [ -d "$INSTALL_DIR/.git" ] && say "repo     : sudah ada, akan diupdate" || say "repo     : akan di-clone"
   [ -f "$HOME/.config/pr-social/api_key" ] && say "API key  : sudah tersimpan" || say "API key  : akan diminta sekali"
+  if [ "$IS_TERMUX" = 1 ]; then
+    say "Launcher : ${PREFIX:-/data/data/com.termux/files/usr}/bin/sosial"
+  else
+    say "Launcher : $HOME/.local/bin/sosial"
+  fi
   exit 0
 fi
 
@@ -129,6 +134,53 @@ say ""
 say "Beres. Cek kesehatan:"
 .venv/bin/python pr_worker.py selftest || say "Selftest belum lolos, lihat pesan di atas."
 
+# --- launcher sosial, ketik sosial dari terminal mana pun -------------------
+if [ "$IS_TERMUX" = 1 ]; then
+  BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+else
+  BIN_DIR="$HOME/.local/bin"
+fi
+mkdir -p "$BIN_DIR"
+LAUNCHER="$BIN_DIR/sosial"
+LAUNCHER_MARKER="pr-worker-premium sosial launcher"
+PATH_READY=1
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) PATH_READY=0 ;;
+esac
+if [ -e "$LAUNCHER" ] && ! grep -q "$LAUNCHER_MARKER" "$LAUNCHER" 2>/dev/null; then
+  say "Peringatan: $LAUNCHER sudah ada dan bukan milik PR Worker, tidak ditimpa."
+  say "Hapus atau pindah file itu lalu ulangi installer bila mau perintah sosial."
+else
+  TMP_LAUNCHER="$(mktemp "$BIN_DIR/.sosial.XXXXXX")"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '# %s\n' "$LAUNCHER_MARKER"
+    printf 'exec %q %q "$@"\n' "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/pr_worker.py"
+  } > "$TMP_LAUNCHER"
+  chmod +x "$TMP_LAUNCHER"
+  mv "$TMP_LAUNCHER" "$LAUNCHER"
+  if [ "$("$LAUNCHER" --self-check 2>/dev/null)" = "sosial-ok" ]; then
+    say "Launcher sosial terpasang dan terverifikasi: $LAUNCHER"
+  else
+    die "launcher sosial gagal verifikasi --self-check, cek $LAUNCHER"
+  fi
+fi
+if [ "$IS_TERMUX" != 1 ] && [ "$PATH_READY" = 0 ]; then
+  PATH_LINE='export PATH="$HOME/.local/bin:$PATH" # pr-worker-premium sosial'
+  TOUCHED=0
+  for RC in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+    if [ -f "$RC" ]; then
+      grep -q "pr-worker-premium sosial" "$RC" 2>/dev/null || printf '\n%s\n' "$PATH_LINE" >> "$RC"
+      TOUCHED=1
+    fi
+  done
+  if [ "$TOUCHED" = 0 ]; then
+    printf '%s\n' "$PATH_LINE" > "$HOME/.profile"
+  fi
+  say "PATH ditambah ke shell profile, buka terminal baru dulu sebelum ketik sosial."
+fi
+
 # --- tawarkan login dan run -------------------------------------------------
 if [ -r /dev/tty ] && [ -s "$KEY_FILE" ]; then
   printf 'Login akun Instagram fleet sekarang? [y/N] ' > /dev/tty
@@ -151,7 +203,9 @@ if [ -r /dev/tty ] && [ -s "$KEY_FILE" ]; then
 fi
 
 say ""
-say "Jalankan kapan saja:"
-say "  cd $INSTALL_DIR"
-say "  .venv/bin/python pr_worker.py health"
-say "  .venv/bin/python pr_worker.py run --batch 20"
+if [ "$PATH_READY" = 1 ]; then
+  say "Beres. Tinggal ketik: sosial"
+else
+  say "Beres. Buka terminal baru dulu, lalu ketik: sosial"
+fi
+say "Menu interaktif kebuka, pilih nomor lalu Enter."

@@ -15,7 +15,9 @@ Key tidak pernah dicetak ke layar atau log.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
+import io
 import json
 import os
 import random
@@ -32,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 BASE_URL = os.environ.get("PR_API_BASE", "https://api.pr.social/api/v1").rstrip("/")
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
@@ -148,7 +150,7 @@ class TermUI:
         out = []
         for line in self._wrap(text, self.inner):
             pad = self.inner - _vlen(line)
-            out.append(f"{c('│', DIM)} {line}{' ' * max(0, pad)} {c('│', DIM)}")
+            out.append(f"{c('┃', DIM)} {line}{' ' * max(0, pad)} {c('┃', DIM)}")
         return out
 
     def _row(self, text: str = "") -> str:
@@ -171,26 +173,28 @@ class TermUI:
         return out
 
     def _top(self, title: str, accent: str) -> str:
-        label = f"─ {_trunc(title, self.width - 6)} " if title else "─"
-        return c("┌" + label + "─" * max(0, self.width - 2 - _vlen(label)) + "┐", accent)
+        label = f"━ {_trunc(title, self.width - 6)} " if title else "━"
+        return c("┏" + label + "━" * max(0, self.width - 2 - _vlen(label)) + "┓", accent)
 
     def panel(self, title: str, rows: List[Any], accent: str = LIME) -> None:
         self._end_live()
         print(self._top(title, accent))
         for row in self._expand(rows):
             print(row)
-        print(c("└" + "─" * (self.width - 2) + "┘", DIM))
+        print(c("┗" + "━" * (self.width - 2) + "┛", DIM))
 
     def header(self, title: str, subtitle: str, right: str) -> None:
         self._end_live()
         print(c("╔" + "═" * (self.width - 2) + "╗", LIME))
         if self.narrow:
-            lines = [c(title, LIME + BOLD), c(subtitle, DIM), c(right, DIM)]
+            lines = [c(title, LIME + BOLD), c(subtitle, DIM),
+                     c("Created by: Vector", DIM), c(right, DIM)]
         else:
             left = f"{c(title, LIME + BOLD)}  {c('·', DIM)}  {subtitle}"
             gap = self.inner - _vlen(left) - _vlen(right)
             lines = [left + " " * max(1, gap) + c(right, DIM)] if gap >= 1 else \
                 [c(title, LIME + BOLD), f"{subtitle}  {c(right, DIM)}"]
+            lines.append(c("Created by: Vector", DIM))
         for line in lines:
             for phys in self._wrap(line, self.inner):
                 pad = self.inner - _vlen(phys)
@@ -205,7 +209,7 @@ class TermUI:
 
     def panel_close(self) -> None:
         self._end_live()
-        print(c("└" + "─" * (self.width - 2) + "┘", DIM))
+        print(c("┗" + "━" * (self.width - 2) + "┛", DIM))
 
     def note(self, text: str, color: str = YELLOW) -> None:
         self.panel("", [c(text, color)], accent=color)
@@ -293,7 +297,7 @@ def now_iso() -> str:
 
 
 def banner() -> None:
-    UI.header("PR WORKER PREMIUM", "pr.social fleet runner", f"v{VERSION} · lime")
+    UI.header("PR WORKER PREMIUM", "Pr.social Project Premium Script", f"v{VERSION}")
     UI.panel("SESI", [
         ("basis", BASE_URL),
         ("mode", "terminal murni, tanpa browser"),
@@ -926,6 +930,11 @@ def cmd_selftest(args: argparse.Namespace) -> int:
         rows = probe._expand([("basis", BASE_URL), ("fleet", "@akun_fleet cek passed sesi siap")])
         rows += probe._rows(probe.progress_line("Batch", 12, 20, time.time() - 60))
         checks.append(all(_vlen(r) <= w for r in rows))
+    for w in (32, 40, 48, 60, 80, 120):
+        menu_lines = render_menu(width=w, key_label="****1234")
+        checks.append(all(_vlen(r) <= w for r in menu_lines) and len(menu_lines) < 22)
+    checks.append(sanitize_output("key prsa_abcdef1234 bocor") == "key ****1234 bocor")
+    checks.append("****" in sanitize_output('{"api_token": "rahasia"}'))
     banner()
     ig = str(INSTAGRAPI_PATH) if INSTAGRAPI_PATH else "paket pip dari requirements.txt"
     UI.panel("SELFTEST", [
@@ -937,12 +946,249 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     return 0 if all(checks) else 1
 
 
+
+# ---------------------------------------------------------------------------
+# Menu interaktif `sosial`, desain Claude web 24 Des 2026.
+# Panel charcoal lime border membulat, responsive HP sampai desktop,
+# menu memanggil fungsi cmd_* yang sudah ada, tanpa logika API baru.
+# ---------------------------------------------------------------------------
+
+MENU_OPTIONS = [
+    "Jalankan worker",
+    "Cek status dan saldo key",
+    "Lihat service aktif",
+    "Lihat akun fleet",
+    "Tambah akun IG fleet",
+    "Login IG fleet",
+    "Lihat batas dan limit",
+    "Keluar",
+]
+MENU_FOOTER = "Ketik nomor lalu Enter. Ctrl+C untuk keluar."
+_SECRET_FIELD_RE = re.compile(
+    r'("(?:api_token|api_key|password|sessionid|token|secret)"\s*:\s*")[^"]*(")',
+    re.IGNORECASE,
+)
+_KEY_RE = re.compile(r"prsa_[A-Za-z0-9_\-]{4,}")
+
+
+def sanitize_output(text: str) -> str:
+    """Saring output aksi, key lengkap dan field rahasia tidak boleh bocor."""
+    def _mask(match: "re.Match[str]") -> str:
+        return "****" + match.group(0)[-4:]
+
+    text = _KEY_RE.sub(_mask, text)
+    text = _SECRET_FIELD_RE.sub(r"\1****\2", text)
+    try:
+        key = load_api_key(required=False)
+    except SystemExit:
+        key = ""
+    if key and len(key) > 4:
+        text = text.replace(key, "****" + key[-4:])
+    return text
+
+
+def _menu_key_label() -> str:
+    try:
+        key = load_api_key(required=False)
+    except SystemExit:
+        key = ""
+    return "****" + key[-4:] if len(key) >= 4 else "****----"
+
+
+def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
+                force_color: bool = False) -> List[str]:
+    """Gambar menu sebagai daftar baris, border selalu utuh.
+
+    Di bawah 36 kolom satu kolom label dibungkus, 36 sampai 71 satu kolom
+    box selebar terminal, 72 ke atas dua kolom box maksimal 80.
+    Teks dipotong atau dibungkus dan dipad sebelum kode warna ditempel.
+    """
+    cols = width or shutil.get_terminal_size((80, 24)).columns
+    cols = max(20, cols)
+    box_w = min(80, cols) if cols >= 72 else cols
+    inner = box_w - 4
+    ascii_mode = os.environ.get("SOSIAL_ASCII") == "1"
+    use_color = force_color or (sys.stdout.isatty() and os.environ.get("NO_COLOR") is None)
+    if ascii_mode:
+        tl, tr, bl, br, hz, vt = "+", "+", "+", "+", "=", "|"
+    else:
+        # Border solid nyambung penuh, garis berat, jangan patah patah.
+        tl, tr, bl, br, hz, vt = "╭", "╮", "╰", "╯", "━", "┃"
+
+    def paint(text: str, code: str) -> str:
+        return f"{code}{text}{RESET}" if use_color else text
+
+    def row(plain: str, code: str = "") -> str:
+        plain = _trunc(plain, inner)
+        padded = plain + " " * (inner - _vlen(plain))
+        body = paint(padded, code) if code else padded
+        return f"{paint(vt, DIM)} {body} {paint(vt, DIM)}"
+
+    def wrap_plain(text: str, width_: int) -> List[str]:
+        lines: List[str] = []
+        cur = ""
+        for word in text.split():
+            while len(word) > width_:
+                room = width_ - len(cur) - (1 if cur else 0)
+                if room <= 2:
+                    lines.append(cur)
+                    cur = ""
+                    room = width_
+                take = max(1, room)
+                cur = (cur + " " + word[:take]).strip()
+                word = word[take:]
+                lines.append(cur)
+                cur = ""
+            if cur and len(cur) + 1 + len(word) > width_:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = (cur + " " + word).strip()
+        if cur or not lines:
+            lines.append(cur)
+        return lines
+
+    lines = [paint(tl + hz * (box_w - 2) + tr, LIME)]
+    lines.append(row("PR WORKER PREMIUM", LIME + BOLD))
+    for phys in wrap_plain("Pr.social Project Premium Script", inner):
+        lines.append(row(phys, DIM))
+    lines.append(row("Created by: Vector", DIM))
+    lines.append(row(f"Key: {key_label or _menu_key_label()}  v{VERSION}", DIM))
+
+    items = [f"{i} {label}" for i, label in enumerate(MENU_OPTIONS, 1)]
+    if cols >= 72:
+        col_w = (inner - 2) // 2
+        for left, right in zip(items[:4], items[4:]):
+            left_t = _trunc(left, col_w)
+            right_t = _trunc(right, col_w)
+            plain = left_t + " " * (col_w - _vlen(left_t) + 2) + right_t
+            lines.append(row(plain))
+    else:
+        for item in items:
+            for phys in wrap_plain(item, inner):
+                lines.append(row(phys))
+
+    for phys in wrap_plain(MENU_FOOTER, inner):
+        lines.append(row(phys, DIM))
+    lines.append(paint(bl + hz * (box_w - 2) + br, DIM))
+    return [line for line in lines if line.strip()]
+
+
+def _menu_panel(title: str, text: str) -> None:
+    cols = shutil.get_terminal_size((80, 24)).columns
+    ui = TermUI(width=min(cols, 100))
+    rows = [line for line in sanitize_output(text).strip().splitlines() if line.strip()]
+    ui.panel(title, rows[:40] or ["tidak ada output"])
+
+
+def _menu_run_action(title: str, func: Callable[[], int], capture: bool = True) -> None:
+    """Jalankan satu aksi menu, hasil tampil panel, lalu Enter kembali."""
+    try:
+        if capture:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                func()
+            _menu_panel(title, buf.getvalue() or "Beres.")
+        else:
+            func()
+            _menu_panel(title, "Beres.")
+    except PrApiError as exc:
+        safe = {k: v for k, v in exc.payload.items() if k != "api_token"}
+        _menu_panel(title, f"Error API {exc.code}\n{json.dumps(safe, indent=2, ensure_ascii=False)}")
+    except SystemExit as exc:
+        _menu_panel(title, str(exc) or "Berhenti.")
+    except KeyboardInterrupt:
+        _menu_panel(title, "Dihentikan.")
+    except Exception as exc:  # pesan rapi, menu tetap hidup
+        _menu_panel(title, f"Gagal: {exc}")
+    try:
+        input("Enter kembali ke menu...")
+    except (EOFError, KeyboardInterrupt):
+        raise EOFError
+
+
+def _menu_ask(prompt: str) -> str:
+    return input(prompt).strip()
+
+
+def cmd_menu(args: argparse.Namespace) -> int:
+    message = ""
+    while True:
+        for line in render_menu():
+            print(line)
+        if message:
+            print(c(message, YELLOW))
+            message = ""
+        try:
+            choice = input("Pilih [1-8]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nKeluar.")
+            return 0
+        try:
+            if choice == "8":
+                print("Keluar.")
+                return 0
+            elif choice == "1":
+                raw = _menu_ask("Batch order [20]: ")
+                batch = int(raw) if raw else 20
+                if batch < 1:
+                    raise ValueError("batch minimal 1")
+                _menu_run_action(
+                    "WORKER",
+                    lambda: cmd_run(argparse.Namespace(
+                        batch=batch, cycles=0, delay_min=15.0, delay_max=35.0,
+                        dry_run=False, proxy="")),
+                    capture=False,
+                )
+            elif choice == "2":
+                _menu_run_action("STATUS", lambda: cmd_health(argparse.Namespace()))
+            elif choice == "3":
+                _menu_run_action("SERVICE", lambda: cmd_services(argparse.Namespace(json=False)))
+            elif choice == "4":
+                _menu_run_action("AKUN FLEET", lambda: cmd_accounts(
+                    argparse.Namespace(platform="", status="active")))
+            elif choice == "5":
+                username = _menu_ask("Username IG fleet: ")
+                if not username:
+                    message = "Username kosong, dibatalkan."
+                    continue
+                _menu_run_action("TAMBAH AKUN", lambda: cmd_add(
+                    argparse.Namespace(platform="instagram", usernames=username)))
+            elif choice == "6":
+                username = _menu_ask("Username IG fleet: ")
+                if not username:
+                    message = "Username kosong, dibatalkan."
+                    continue
+                # Password diminta getpass di dalam cmd_login, tidak ditampilkan,
+                # tidak disimpan, tidak dilog. Aksi ini tidak dicapture supaya
+                # prompt getpass tetap jalan di terminal.
+                _menu_run_action("LOGIN IG", lambda: cmd_login(
+                    argparse.Namespace(username=username, sessionid=False, proxy="")),
+                    capture=False)
+            elif choice == "7":
+                _menu_run_action("BATAS DAN LIMIT", lambda: cmd_limits(
+                    argparse.Namespace(usernames="")))
+            else:
+                message = "Pilihan tidak dikenal, ketik nomor 1 sampai 8."
+        except EOFError:
+            print("\nKeluar.")
+            return 0
+        except KeyboardInterrupt:
+            print("\nKeluar.")
+            return 0
+        except ValueError:
+            message = "Angka tidak valid, coba lagi."
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pr-worker",
         description="PR Worker Premium, script terminal murni PR.SOCIAL Worker API",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
+
+    p = sub.add_parser("menu", help="Buka menu interaktif sosial")
+    p.set_defaults(func=cmd_menu)
 
     p = sub.add_parser("health", help="Cek API, key lokal, dan service terbuka")
     p.set_defaults(func=cmd_health)
@@ -1002,8 +1248,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["--self-check"]:
+        print("sosial-ok")
+        return 0
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        args.func = cmd_menu
     try:
         return int(args.func(args))
     except PrApiError as exc:

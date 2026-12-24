@@ -30,10 +30,40 @@ Installer otomatis deteksi Termux atau Linux, pasang python, git, dan
 dependency build lewat `pkg` atau `apt`/`dnf`/`pacman`, clone atau update
 repo ke `~/pr-worker`, buat venv, pasang `requirements.txt`, siapkan folder
 config dan sesi izin ketat, minta API key sekali secara tersembunyi bila
-belum ada lalu simpan izin 600, dan menawarkan langsung login akun
-Instagram fleet lalu jalan run. Aman dijalankan ulang, sesi dan API key
-yang sudah ada tidak ditimpa, key dan password tidak pernah dicetak.
-Mode cek tanpa mengubah sistem: `bash install.sh --check`.
+belum ada lalu simpan izin 600, pasang launcher `sosial` ke PATH
+(`$PREFIX/bin` di Termux, `~/.local/bin` di Linux) dan verifikasi launcher
+jalan, lalu menawarkan langsung login akun Instagram fleet lalu jalan run.
+Aman dijalankan ulang, sesi dan API key yang sudah ada tidak ditimpa, key
+dan password tidak pernah dicetak. Launcher `sosial` milik orang lain tidak
+ditimpa diam diam. Mode cek tanpa mengubah sistem: `bash install.sh --check`.
+
+## Pakai, tinggal ketik sosial
+
+Sesudah install selesai, dari terminal mana pun:
+
+```bash
+sosial
+```
+
+Di Linux bila PATH belum aktif, buka terminal baru dulu, installer sudah
+menambah `~/.local/bin` ke shell profile.
+
+Menu interaktif kebuka, ketik nomor lalu Enter:
+
+1. Jalankan worker
+2. Cek status dan saldo key
+3. Lihat service aktif
+4. Lihat akun fleet
+5. Tambah akun IG fleet
+6. Login IG fleet, password diminta tersembunyi dan tidak disimpan
+7. Lihat batas dan limit
+8. Keluar
+
+Ctrl+C atau EOF keluar bersih. Pilihan salah tidak bikin crash, menu
+digambar ulang. Hasil aksi tampil panel, Enter kembali ke menu. Key hanya
+tampil tersamar `****` plus 4 karakter terakhir. `NO_COLOR=1` mematikan
+warna, `SOSIAL_ASCII=1` memakai border ASCII. Perintah tanpa argumen dan
+perintah `menu` juga membuka menu yang sama, perintah CLI lama tetap jalan.
 
 Catatan Termux: dependency native instagrapi seperti `curl_cffi`,
 `pydantic`, `Pillow`, dan `pycryptodomex` bisa lama dibangun di HP dan
@@ -56,10 +86,13 @@ chmod +x run.sh
 
 Di Windows PowerShell, aktifkan venv dengan `.venv\Scripts\Activate.ps1`, perintah lain sama.
 
-Tampilan responsive: lebar di bawah 64 kolom seperti Termux HP 40 sampai
+Tampilan responsive: menu di bawah 36 kolom satu kolom label dibungkus,
+36 sampai 71 satu kolom box selebar terminal, 72 ke atas dua kolom box
+maksimal 80. Panel run di bawah 64 kolom seperti Termux HP 40 sampai
 60 kolom memakai panel bertumpuk, progress bar menyesuaikan sisa lebar,
-teks panjang dibungkus di dalam border. Lebar 64 sampai 89 ringkas,
-90 ke atas penuh. Border tidak pernah melebihi lebar terminal.
+teks panjang dibungkus di dalam border. Border solid nyambung penuh,
+tidak patah patah, dan tidak pernah melebihi lebar terminal. Banner
+menampilkan Pr.social Project Premium Script dan Created by: Vector.
 
 ## Siapkan API key
 
