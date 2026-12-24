@@ -32,14 +32,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BASE_URL = os.environ.get("PR_API_BASE", "https://api.pr.social/api/v1").rstrip("/")
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 KEY_FILE = Path(os.environ.get("PR_API_KEY_FILE", HOME / ".config" / "pr-social" / "api_key"))
 SESSION_DIR = Path(os.environ.get("PR_SESSION_DIR", ROOT / "sessions"))
 LOG_FILE = Path(os.environ.get("PR_LOG_FILE", ROOT / "logs" / "pr-worker.jsonl"))
-INSTAGRAPI_PATH = Path(os.environ.get("INSTAGRAPI_PATH", HOME / "workspace" / "instagrapi-study"))
+INSTAGRAPI_PATH = Path(os.environ["INSTAGRAPI_PATH"]) if os.environ.get("INSTAGRAPI_PATH") else None
 
 GREEN = "\033[92m"
 LIME = "\033[38;5;154m"
@@ -86,47 +86,122 @@ def _fmt_dur(seconds: float) -> str:
 
 
 class TermUI:
-    """Panel border + progress bar premium charcoal lime."""
+    """Panel border + progress premium, responsive HP sampai desktop.
+
+    Breakpoint: sempit <64 kolom (HP Termux 40-60), sedang 64-89,
+    lebar >=90. Lebar panel tidak pernah melebihi terminal, teks panjang
+    dibungkus di dalam border, progress bar menyesuaikan sisa lebar.
+    """
 
     def __init__(self, width: Optional[int] = None):
         cols = width or shutil.get_terminal_size((100, 40)).columns
-        self.width = max(64, min(cols, 118))
+        self.width = max(24, min(cols, 118))
         self.tty = USE_COLOR
         self._live = False
 
-    # -- primitif panel -----------------------------------------------------
-    def _row(self, text: str = "") -> str:
-        inner = self.width - 4
-        text = _trunc(text, inner)
-        pad = inner - _vlen(text)
-        return f"{c('│', DIM)} {text}{' ' * pad} {c('│', DIM)}"
+    @property
+    def narrow(self) -> bool:
+        return self.width < 64
 
-    def panel(self, title: str, rows: List[str], accent: str = LIME) -> None:
-        self._end_live()
-        label = f"─ {title} " if title else "─"
-        top = "┌" + label + "─" * max(0, self.width - 2 - len(label)) + "┐"
-        print(c(top, accent))
+    @property
+    def inner(self) -> int:
+        return self.width - 4
+
+    # -- primitif panel -----------------------------------------------------
+    def _wrap(self, text: str, width: int) -> List[str]:
+        """Bungkus teks sadar ANSI, tidak ada baris melebihi width."""
+        if width < 8:
+            width = 8
+        # Pecah jadi token kata, kode ANSI menempel tanpa lebar.
+        tokens = re.split(r"(\s+)", text)
+        lines: List[str] = []
+        cur = ""
+        for tok in tokens:
+            if not tok:
+                continue
+            if tok.isspace():
+                if cur and _vlen(cur) < width:
+                    cur += " "
+                continue
+            while _vlen(tok) > width:
+                room = width - _vlen(cur)
+                if room <= 4:
+                    lines.append(cur.rstrip())
+                    cur = ""
+                    room = width
+                # Potong token panjang (URL) aman dengan elipsis di ujung baris.
+                plain = _ANSI_RE.sub("", tok)
+                cut = max(4, room - 1)
+                lines.append((cur + plain[:cut] + "…").rstrip())
+                tok = plain[cut:]
+                cur = ""
+            if _vlen(cur) + _vlen(tok) > width:
+                lines.append(cur.rstrip())
+                cur = tok
+            else:
+                cur += tok
+        if cur.strip() or not lines:
+            lines.append(cur.rstrip())
+        return lines
+
+    def _rows(self, text: str) -> List[str]:
+        out = []
+        for line in self._wrap(text, self.inner):
+            pad = self.inner - _vlen(line)
+            out.append(f"{c('│', DIM)} {line}{' ' * max(0, pad)} {c('│', DIM)}")
+        return out
+
+    def _row(self, text: str = "") -> str:
+        return self._rows(text)[0]
+
+    def _expand(self, rows: List[Any]) -> List[str]:
+        """Baris biasa dibungkus, tuple (label, nilai) bertumpuk di sempit."""
+        out: List[str] = []
         for row in rows:
-            print(self._row(row))
+            if isinstance(row, tuple) and len(row) == 2:
+                label, value = str(row[0]), str(row[1])
+                if self.narrow:
+                    out.extend(self._rows(c(label, DIM)))
+                    for line in self._wrap(value, self.inner - 2):
+                        out.extend(self._rows("› " + line))
+                else:
+                    out.extend(self._rows(f"{label:<10}: {value}"))
+            else:
+                out.extend(self._rows(str(row)))
+        return out
+
+    def _top(self, title: str, accent: str) -> str:
+        label = f"─ {_trunc(title, self.width - 6)} " if title else "─"
+        return c("┌" + label + "─" * max(0, self.width - 2 - _vlen(label)) + "┐", accent)
+
+    def panel(self, title: str, rows: List[Any], accent: str = LIME) -> None:
+        self._end_live()
+        print(self._top(title, accent))
+        for row in self._expand(rows):
+            print(row)
         print(c("└" + "─" * (self.width - 2) + "┘", DIM))
 
     def header(self, title: str, subtitle: str, right: str) -> None:
         self._end_live()
-        inner = self.width - 4
-        left = f"{c(title, LIME + BOLD)}  {c('·', DIM)}  {subtitle}"
-        gap = inner - _vlen(left) - _vlen(right)
-        line = left + " " * max(1, gap) + c(right, DIM)
         print(c("╔" + "═" * (self.width - 2) + "╗", LIME))
-        print(f"{c('║', LIME)} {line} {c('║', LIME)}")
+        if self.narrow:
+            lines = [c(title, LIME + BOLD), c(subtitle, DIM), c(right, DIM)]
+        else:
+            left = f"{c(title, LIME + BOLD)}  {c('·', DIM)}  {subtitle}"
+            gap = self.inner - _vlen(left) - _vlen(right)
+            lines = [left + " " * max(1, gap) + c(right, DIM)] if gap >= 1 else \
+                [c(title, LIME + BOLD), f"{subtitle}  {c(right, DIM)}"]
+        for line in lines:
+            for phys in self._wrap(line, self.inner):
+                pad = self.inner - _vlen(phys)
+                print(f"{c('║', LIME)} {phys}{' ' * max(0, pad)} {c('║', LIME)}")
         print(c("╚" + "═" * (self.width - 2) + "╝", LIME))
 
-    def panel_open(self, title: str, rows: List[str], accent: str = LIME) -> None:
+    def panel_open(self, title: str, rows: List[Any], accent: str = LIME) -> None:
         self._end_live()
-        label = f"─ {title} " if title else "─"
-        top = "┌" + label + "─" * max(0, self.width - 2 - len(label)) + "┐"
-        print(c(top, accent))
-        for row in rows:
-            print(self._row(row))
+        print(self._top(title, accent))
+        for row in self._expand(rows):
+            print(row)
 
     def panel_close(self) -> None:
         self._end_live()
@@ -137,6 +212,7 @@ class TermUI:
 
     # -- progress -----------------------------------------------------------
     def bar(self, done: float, total: float, width: int = 24) -> str:
+        width = max(6, width)
         frac = 0.0 if total <= 0 else max(0.0, min(1.0, done / total))
         filled = int(round(frac * width))
         return c("█" * filled, LIME) + c("░" * (width - filled), DIM)
@@ -146,16 +222,30 @@ class TermUI:
         frac = 0.0 if total <= 0 else max(0.0, min(1.0, done / total))
         elapsed = time.time() - started
         eta = (elapsed / frac - elapsed) if frac > 0 else 0
-        count = f"{int(done)}/{int(total)}" if float(total).is_integer() else f"{done:.0f}/{total:.0f}"
-        text = (f"{label:<7} {self.bar(done, total)}  {count:>7}  "
-                f"{frac * 100:3.0f}%   elapsed {_fmt_dur(elapsed)}   ETA {_fmt_dur(eta)}")
+        count = f"{int(done)}/{int(total)}"
+        pct = f"{frac * 100:.0f}%"
+        if self.narrow:
+            suffix = f" {count} {pct}"
+            if extra:
+                suffix += f" {extra}"
+            bar_w = max(6, self.inner - len(label) - 1 - len(suffix))
+            return f"{label} {self.bar(done, total, bar_w)}{suffix}"
+        if self.width < 90:
+            suffix = f"  {count}  {pct}  ETA {_fmt_dur(eta)}"
+            if extra:
+                suffix += f"  {extra}"
+            bar_w = max(8, self.inner - 8 - len(suffix))
+            return f"{label:<7} {self.bar(done, total, bar_w)}{suffix}"
+        suffix = (f"  {count:>7}  {pct:>4}   elapsed {_fmt_dur(elapsed)}"
+                  f"   ETA {_fmt_dur(eta)}")
         if extra:
-            text += f"   {extra}"
-        return text
+            suffix += f"   {extra}"
+        bar_w = max(10, min(24, self.inner - 8 - len(suffix)))
+        return f"{label:<7} {self.bar(done, total, bar_w)}{suffix}"
 
     def live(self, text: str) -> None:
         """Update satu baris di tempat bila TTY, baris biasa bila bukan."""
-        text = _trunc(text, self.width - 4)
+        text = _trunc(text, self.inner)
         if self.tty:
             sys.stdout.write("\r" + self._row(text) + "\033[K")
             sys.stdout.flush()
@@ -171,7 +261,8 @@ class TermUI:
 
     def activity(self, text: str) -> None:
         self._end_live()
-        print(self._row(text))
+        for row in self._rows(text):
+            print(row)
 
     def countdown(self, seconds: float, label: str, stop: Callable[[], bool]) -> None:
         started = time.time()
@@ -183,8 +274,8 @@ class TermUI:
                 break
             done = seconds - remain
             if self.tty:
-                self.live(self.progress_line(label, done, seconds, started,
-                                             extra=f"sisa {remain:.0f} detik"))
+                extra = f"sisa {remain:.0f} dtk" if self.narrow else f"sisa {remain:.0f} detik"
+                self.live(self.progress_line(label, done, seconds, started, extra=extra))
                 time.sleep(min(0.25, remain))
             else:
                 if time.time() - last_print >= 10:
@@ -195,7 +286,6 @@ class TermUI:
             self.live(self.progress_line(label, seconds, seconds, started, extra="lanjut"))
             self._end_live()
 
-
 UI = TermUI()
 
 def now_iso() -> str:
@@ -205,9 +295,9 @@ def now_iso() -> str:
 def banner() -> None:
     UI.header("PR WORKER PREMIUM", "pr.social fleet runner", f"v{VERSION} · lime")
     UI.panel("SESI", [
-        f"basis    : {BASE_URL}",
-        "mode     : terminal murni, tanpa browser",
-        "alur     : ambil order, eksekusi, report, dibayar",
+        ("basis", BASE_URL),
+        ("mode", "terminal murni, tanpa browser"),
+        ("alur", "ambil order, eksekusi, report, dibayar"),
     ])
 
 
@@ -393,13 +483,25 @@ class Stats:
     failed: int = 0
     earned: float = 0.0
 
-    def panel_rows(self) -> List[str]:
+    def panel_rows(self) -> List[Any]:
         mins = max(0.0, (time.time() - self.started) / 60)
+        items = [
+            ("siklus", str(self.cycles)), ("order", str(self.taken)),
+            ("eksekusi", str(self.executed)), ("report", str(self.reported)),
+            ("on check", str(self.on_check)), ("gagal", str(self.failed)),
+            ("dilepas", str(self.ignored)),
+            ("masuk", c(money(self.earned), GREEN)),
+            ("durasi", f"{mins:.1f} menit"),
+        ]
+        if UI.narrow:
+            return ["   ".join(f"{k} {v}" for k, v in items[i:i + 2])
+                    for i in range(0, len(items), 2)]
+        if UI.width < 90:
+            return ["   ".join(f"{k} {v}" for k, v in items[i:i + 3])
+                    for i in range(0, len(items), 3)]
         return [
-            f"siklus {self.cycles}   order {self.taken}   eksekusi {self.executed}   "
-            f"report {self.reported}   on check {self.on_check}",
-            f"gagal {self.failed}   dilepas {self.ignored}   "
-            f"masuk {c(money(self.earned), GREEN)}   durasi {mins:.1f} menit",
+            "   ".join(f"{k} {v}" for k, v in items[:5]),
+            "   ".join(f"{k} {v}" for k, v in items[5:]),
         ]
 
     def line(self) -> str:
@@ -427,7 +529,7 @@ class InstagramExecutor:
     def _load_library(self):
         if self._client_cls is not None:
             return self._client_cls
-        if INSTAGRAPI_PATH.exists() and str(INSTAGRAPI_PATH) not in sys.path:
+        if INSTAGRAPI_PATH and INSTAGRAPI_PATH.exists() and str(INSTAGRAPI_PATH) not in sys.path:
             sys.path.insert(0, str(INSTAGRAPI_PATH))
         try:
             from instagrapi import Client  # type: ignore
@@ -555,21 +657,21 @@ class Runner:
         health = self.client.health()
         accounts = self.client.accounts(platform="instagram").get("accounts") or []
         ready = []
-        rows = [
-            f"API      : {c('● online', GREEN)}  versi {health.get('version')}  redis {health.get('redis')}",
-            f"key      : {mask_key(self.client.api_key)}",
-            f"batch    : {self.batch} order   dry run {self.dry_run}   "
-            f"jeda {self.delay_min:.0f} sampai {self.delay_max:.0f} detik",
+        rows: List[Any] = [
+            ("API", f"{c('● online', GREEN)}  versi {health.get('version')}  redis {health.get('redis')}"),
+            ("key", mask_key(self.client.api_key)),
+            ("batch", f"{self.batch} order   dry run {self.dry_run}   "
+                      f"jeda {self.delay_min:.0f} sampai {self.delay_max:.0f} detik"),
         ]
         for acc in accounts:
             username = str(acc.get("username", ""))
             has = self.executor.has_session(username)
             state = c("◆ sesi siap", GREEN) if has else c("◇ sesi belum ada", YELLOW)
-            rows.append(f"fleet    : @{username}   cek {acc.get('check_status')}   {state}")
+            rows.append(("fleet", f"@{username}   cek {acc.get('check_status')}   {state}"))
             if has:
                 ready.append(username)
         if not accounts:
-            rows.append(c("fleet    : belum ada akun kekait ke key", YELLOW))
+            rows.append(("fleet", c("belum ada akun kekait ke key", YELLOW)))
         UI.panel("STATUS", rows)
         if not accounts:
             UI.note("Belum ada akun Instagram kekait ke key. Pakai perintah add dulu.")
@@ -701,10 +803,10 @@ def cmd_health(args: argparse.Namespace) -> int:
     client = PrClient(load_api_key(required=False))
     health = client.health()
     key = load_api_key(required=False)
-    rows = [
-        f"API      : {c('● online', GREEN) if health.get('ok') else c('● bermasalah', RED)}"
-        f"  versi {health.get('version')}  redis {health.get('redis')}",
-        f"key lokal: {mask_key(key)}",
+    rows: List[Any] = [
+        ("API", f"{c('● online', GREEN) if health.get('ok') else c('● bermasalah', RED)}"
+                f"  versi {health.get('version')}  redis {health.get('redis')}"),
+        ("key lokal", mask_key(key)),
     ]
     UI.panel("HEALTH", rows)
     if key:
@@ -819,11 +921,18 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     checks.append(_vlen(c("abc", LIME)) == 3)
     checks.append(_trunc("abcdef", 4) == "abc…")
     checks.append("█" in _ANSI_RE.sub("", UI.bar(1, 2)))
+    for w in (40, 48, 60, 80, 120):
+        probe = TermUI(width=w)
+        rows = probe._expand([("basis", BASE_URL), ("fleet", "@akun_fleet cek passed sesi siap")])
+        rows += probe._rows(probe.progress_line("Batch", 12, 20, time.time() - 60))
+        checks.append(all(_vlen(r) <= w for r in rows))
     banner()
+    ig = str(INSTAGRAPI_PATH) if INSTAGRAPI_PATH else "paket pip dari requirements.txt"
     UI.panel("SELFTEST", [
-        f"cek lokal : {sum(checks)}/{len(checks)} lolos",
-        f"API       : ok {health.get('ok')}  versi {health.get('version')}  redis {health.get('redis')}",
-        f"instagrapi: {INSTAGRAPI_PATH}  ada {INSTAGRAPI_PATH.exists()}",
+        ("cek lokal", f"{sum(checks)}/{len(checks)} lolos"),
+        ("API", f"ok {health.get('ok')}  versi {health.get('version')}  redis {health.get('redis')}"),
+        ("instagrapi", ig),
+        ("lebar", f"{UI.width} kolom"),
     ], accent=GREEN if all(checks) else RED)
     return 0 if all(checks) else 1
 

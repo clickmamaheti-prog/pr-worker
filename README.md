@@ -12,7 +12,37 @@ Alur resmi API:
 
 Eksekutor Instagram memakai fork instagrapi Reza dari GitHub, dipasang lewat `requirements.txt`. Sesi akun disimpan lokal di folder `sessions` dengan izin ketat. Password tidak disimpan. API key tidak pernah dicetak ke layar atau log.
 
-## Pasang dari luar
+## Pasang satu perintah, Termux dan Linux
+
+Termux di HP, satu baris, semua dipasang otomatis:
+
+```bash
+pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash
+```
+
+Linux, satu baris:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash
+```
+
+Installer otomatis deteksi Termux atau Linux, pasang python, git, dan
+dependency build lewat `pkg` atau `apt`/`dnf`/`pacman`, clone atau update
+repo ke `~/pr-worker`, buat venv, pasang `requirements.txt`, siapkan folder
+config dan sesi izin ketat, minta API key sekali secara tersembunyi bila
+belum ada lalu simpan izin 600, dan menawarkan langsung login akun
+Instagram fleet lalu jalan run. Aman dijalankan ulang, sesi dan API key
+yang sudah ada tidak ditimpa, key dan password tidak pernah dicetak.
+Mode cek tanpa mengubah sistem: `bash install.sh --check`.
+
+Catatan Termux: dependency native instagrapi seperti `curl_cffi`,
+`pydantic`, `Pillow`, dan `pycryptodomex` bisa lama dibangun di HP dan
+tergantung arsitektur serta versi Python Termux. Installer memasang
+`clang`, `rust`, `libffi`, `openssl`, `libjpeg-turbo`, dan `zlib` untuk itu.
+Jalur Termux belum dites di HP asli, laporkan pesan error persis bila
+`pip install` berhenti.
+
+Pasang manual bila mau:
 
 ```bash
 git clone https://github.com/clickmamaheti-prog/pr-worker.git
@@ -25,6 +55,11 @@ chmod +x run.sh
 ```
 
 Di Windows PowerShell, aktifkan venv dengan `.venv\Scripts\Activate.ps1`, perintah lain sama.
+
+Tampilan responsive: lebar di bawah 64 kolom seperti Termux HP 40 sampai
+60 kolom memakai panel bertumpuk, progress bar menyesuaikan sisa lebar,
+teks panjang dibungkus di dalam border. Lebar 64 sampai 89 ringkas,
+90 ke atas penuh. Border tidak pernah melebihi lebar terminal.
 
 ## Siapkan API key
 
