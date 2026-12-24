@@ -20,6 +20,7 @@ import json
 import os
 import random
 import re
+import shutil
 import signal
 import sys
 import time
@@ -31,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 BASE_URL = os.environ.get("PR_API_BASE", "https://api.pr.social/api/v1").rstrip("/")
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
@@ -55,17 +56,159 @@ def c(text: str, color: str) -> str:
     return f"{color}{text}{RESET}" if USE_COLOR else text
 
 
+
+# ---------------------------------------------------------------------------
+# UI terminal premium, desain Claude lewat Puter Bot Bridge.
+# Stdlib saja: ANSI + box drawing. Panel border, progress bar nyata update
+# di tempat bila TTY, fallback rapi tanpa ANSI dan tanpa carriage return
+# bila output bukan TTY.
+# ---------------------------------------------------------------------------
+
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def _vlen(text: str) -> int:
+    return len(_ANSI_RE.sub("", text))
+
+
+def _trunc(text: str, width: int) -> str:
+    plain = _ANSI_RE.sub("", text)
+    if len(plain) <= width:
+        return text
+    if width <= 1:
+        return plain[:width]
+    return plain[: width - 1] + "…"
+
+
+def _fmt_dur(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+class TermUI:
+    """Panel border + progress bar premium charcoal lime."""
+
+    def __init__(self, width: Optional[int] = None):
+        cols = width or shutil.get_terminal_size((100, 40)).columns
+        self.width = max(64, min(cols, 118))
+        self.tty = USE_COLOR
+        self._live = False
+
+    # -- primitif panel -----------------------------------------------------
+    def _row(self, text: str = "") -> str:
+        inner = self.width - 4
+        text = _trunc(text, inner)
+        pad = inner - _vlen(text)
+        return f"{c('│', DIM)} {text}{' ' * pad} {c('│', DIM)}"
+
+    def panel(self, title: str, rows: List[str], accent: str = LIME) -> None:
+        self._end_live()
+        label = f"─ {title} " if title else "─"
+        top = "┌" + label + "─" * max(0, self.width - 2 - len(label)) + "┐"
+        print(c(top, accent))
+        for row in rows:
+            print(self._row(row))
+        print(c("└" + "─" * (self.width - 2) + "┘", DIM))
+
+    def header(self, title: str, subtitle: str, right: str) -> None:
+        self._end_live()
+        inner = self.width - 4
+        left = f"{c(title, LIME + BOLD)}  {c('·', DIM)}  {subtitle}"
+        gap = inner - _vlen(left) - _vlen(right)
+        line = left + " " * max(1, gap) + c(right, DIM)
+        print(c("╔" + "═" * (self.width - 2) + "╗", LIME))
+        print(f"{c('║', LIME)} {line} {c('║', LIME)}")
+        print(c("╚" + "═" * (self.width - 2) + "╝", LIME))
+
+    def panel_open(self, title: str, rows: List[str], accent: str = LIME) -> None:
+        self._end_live()
+        label = f"─ {title} " if title else "─"
+        top = "┌" + label + "─" * max(0, self.width - 2 - len(label)) + "┐"
+        print(c(top, accent))
+        for row in rows:
+            print(self._row(row))
+
+    def panel_close(self) -> None:
+        self._end_live()
+        print(c("└" + "─" * (self.width - 2) + "┘", DIM))
+
+    def note(self, text: str, color: str = YELLOW) -> None:
+        self.panel("", [c(text, color)], accent=color)
+
+    # -- progress -----------------------------------------------------------
+    def bar(self, done: float, total: float, width: int = 24) -> str:
+        frac = 0.0 if total <= 0 else max(0.0, min(1.0, done / total))
+        filled = int(round(frac * width))
+        return c("█" * filled, LIME) + c("░" * (width - filled), DIM)
+
+    def progress_line(self, label: str, done: float, total: float,
+                      started: float, extra: str = "") -> str:
+        frac = 0.0 if total <= 0 else max(0.0, min(1.0, done / total))
+        elapsed = time.time() - started
+        eta = (elapsed / frac - elapsed) if frac > 0 else 0
+        count = f"{int(done)}/{int(total)}" if float(total).is_integer() else f"{done:.0f}/{total:.0f}"
+        text = (f"{label:<7} {self.bar(done, total)}  {count:>7}  "
+                f"{frac * 100:3.0f}%   elapsed {_fmt_dur(elapsed)}   ETA {_fmt_dur(eta)}")
+        if extra:
+            text += f"   {extra}"
+        return text
+
+    def live(self, text: str) -> None:
+        """Update satu baris di tempat bila TTY, baris biasa bila bukan."""
+        text = _trunc(text, self.width - 4)
+        if self.tty:
+            sys.stdout.write("\r" + self._row(text) + "\033[K")
+            sys.stdout.flush()
+            self._live = True
+        else:
+            print(self._row(text))
+
+    def _end_live(self) -> None:
+        if self._live:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            self._live = False
+
+    def activity(self, text: str) -> None:
+        self._end_live()
+        print(self._row(text))
+
+    def countdown(self, seconds: float, label: str, stop: Callable[[], bool]) -> None:
+        started = time.time()
+        end = started + seconds
+        last_print = 0.0
+        while True:
+            remain = end - time.time()
+            if remain <= 0 or stop():
+                break
+            done = seconds - remain
+            if self.tty:
+                self.live(self.progress_line(label, done, seconds, started,
+                                             extra=f"sisa {remain:.0f} detik"))
+                time.sleep(min(0.25, remain))
+            else:
+                if time.time() - last_print >= 10:
+                    print(self._row(f"{label} sisa {remain:.0f} detik"))
+                    last_print = time.time()
+                time.sleep(min(1.0, remain))
+        if self.tty:
+            self.live(self.progress_line(label, seconds, seconds, started, extra="lanjut"))
+            self._end_live()
+
+
+UI = TermUI()
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def banner() -> None:
-    print(c("╔══════════════════════════════════════════════════════════╗", LIME))
-    print(c("║  PR WORKER PREMIUM                                       ║", LIME))
-    print(c("║  Script terminal murni PR.SOCIAL Worker API              ║", LIME))
-    print(c("║  Tanpa browser. Ambil order. Eksekusi. Report. Dibayar.  ║", LIME))
-    print(c("╚══════════════════════════════════════════════════════════╝", LIME))
-    print(f"{DIM}Versi {VERSION}  Basis {BASE_URL}{RESET}")
+    UI.header("PR WORKER PREMIUM", "pr.social fleet runner", f"v{VERSION} · lime")
+    UI.panel("SESI", [
+        f"basis    : {BASE_URL}",
+        "mode     : terminal murni, tanpa browser",
+        "alur     : ambil order, eksekusi, report, dibayar",
+    ])
 
 
 def log_event(kind: str, **fields: Any) -> None:
@@ -250,6 +393,15 @@ class Stats:
     failed: int = 0
     earned: float = 0.0
 
+    def panel_rows(self) -> List[str]:
+        mins = max(0.0, (time.time() - self.started) / 60)
+        return [
+            f"siklus {self.cycles}   order {self.taken}   eksekusi {self.executed}   "
+            f"report {self.reported}   on check {self.on_check}",
+            f"gagal {self.failed}   dilepas {self.ignored}   "
+            f"masuk {c(money(self.earned), GREEN)}   durasi {mins:.1f} menit",
+        ]
+
     def line(self) -> str:
         mins = max(0.0, (time.time() - self.started) / 60)
         return (
@@ -377,17 +529,13 @@ class Runner:
 
     def request_stop(self, *_args: Any) -> None:
         self.stop = True
-        print(c("\nBerhenti rapi sesudah batch ini selesai.", YELLOW))
+        UI.note("Berhenti rapi sesudah batch ini selesai.")
 
     def sleep(self, seconds: float, label: str = "") -> None:
         seconds = max(0.0, float(seconds))
         if seconds <= 0 or self.stop:
             return
-        if label:
-            print(f"{DIM}{label} {seconds:.0f} detik{RESET}")
-        end = time.time() + seconds
-        while time.time() < end and not self.stop:
-            time.sleep(min(1.0, end - time.time()))
+        UI.countdown(seconds, label or "Jeda", lambda: self.stop)
 
     def pick_services(self) -> List[Dict[str, Any]]:
         services = self.client.services()
@@ -405,28 +553,36 @@ class Runner:
         signal.signal(signal.SIGINT, self.request_stop)
         signal.signal(signal.SIGTERM, self.request_stop)
         health = self.client.health()
-        print(f"API {c('hidup', GREEN)} versi {health.get('version')} redis {health.get('redis')}")
-        print(f"Key {mask_key(self.client.api_key)}  Batch {self.batch}  Dry run {self.dry_run}")
         accounts = self.client.accounts(platform="instagram").get("accounts") or []
         ready = []
+        rows = [
+            f"API      : {c('● online', GREEN)}  versi {health.get('version')}  redis {health.get('redis')}",
+            f"key      : {mask_key(self.client.api_key)}",
+            f"batch    : {self.batch} order   dry run {self.dry_run}   "
+            f"jeda {self.delay_min:.0f} sampai {self.delay_max:.0f} detik",
+        ]
         for acc in accounts:
             username = str(acc.get("username", ""))
-            state = "sesi siap" if self.executor.has_session(username) else "sesi belum ada"
-            print(f"Akun @{username}  cek {acc.get('check_status')}  {state}")
-            if self.executor.has_session(username):
+            has = self.executor.has_session(username)
+            state = c("◆ sesi siap", GREEN) if has else c("◇ sesi belum ada", YELLOW)
+            rows.append(f"fleet    : @{username}   cek {acc.get('check_status')}   {state}")
+            if has:
                 ready.append(username)
         if not accounts:
-            print(c("Belum ada akun Instagram kekait ke key. Pakai perintah add dulu.", YELLOW))
+            rows.append(c("fleet    : belum ada akun kekait ke key", YELLOW))
+        UI.panel("STATUS", rows)
+        if not accounts:
+            UI.note("Belum ada akun Instagram kekait ke key. Pakai perintah add dulu.")
             return self.stats
         if not ready and not self.dry_run:
-            print(c("Akun kekait ada, tapi sesi instagrapi belum ada. Jalankan login dulu.", YELLOW))
+            UI.note("Akun kekait ada, tapi sesi instagrapi belum ada. Jalankan login dulu.")
             return self.stats
 
         while not self.stop:
             self.stats.cycles += 1
             services = self.pick_services()
             if not services:
-                print("Tidak ada service Instagram like atau follow yang terbuka.")
+                UI.note("Tidak ada service Instagram like atau follow yang terbuka.")
                 self.sleep(60, "Cek ulang")
                 if self.max_cycles and self.stats.cycles >= self.max_cycles:
                     break
@@ -439,7 +595,7 @@ class Runner:
                 if time.time() < self.cooldown_until.get(service_id, 0):
                     continue
                 worked = self.run_service(svc) or worked
-            print(c(self.stats.line(), CYAN))
+            UI.panel(f"STATISTIK SIKLUS {self.stats.cycles}", self.stats.panel_rows(), accent=CYAN)
             log_event("cycle", **self.stats.__dict__)
             if self.max_cycles and self.stats.cycles >= self.max_cycles:
                 break
@@ -452,22 +608,29 @@ class Runner:
         action = str(svc.get("action", "")).lower()
         name = svc.get("name") or f"service {service_id}"
         reward = money(svc.get("reward"))
-        print(f"\n{BOLD}{name}{RESET}  bayaran acuan {reward}  terbuka {svc.get('available')}")
+        UI.panel("SERVICE AKTIF", [
+            f"{c('◆', LIME)} {c(str(name), BOLD)}   bayaran acuan {reward}   terbuka {svc.get('available')}",
+        ])
         try:
             payload = self.client.get_orders(service_id, self.batch)
         except PrApiError as exc:
             wait = exc.retry_after or (60 if exc.code in {"empty", "flood"} else 30)
-            print(c(f"API {exc.code}, jeda {wait} detik", YELLOW))
+            UI.note(f"API {exc.code}, jeda {wait} detik")
             self.cooldown_until[service_id] = time.time() + wait
             log_event("api_error", service_id=service_id, code=exc.code, retry_after=wait)
             return False
         orders = payload.get("orders") or []
         if not orders:
             self.cooldown_until[service_id] = time.time() + 60
-            print("Order kosong dari API.")
+            UI.note("Order kosong dari API.")
             return False
         self.stats.taken += len(orders)
         reports: List[Dict[str, Any]] = []
+        batch_started = time.time()
+        done_count = 0
+        UI.panel_open(f"BATCH · {name} · {len(orders)} order", [
+            UI.progress_line("Batch", 0, len(orders), batch_started),
+        ])
         for order in orders:
             if self.stop:
                 break
@@ -475,25 +638,32 @@ class Runner:
             account = str(order["account"])
             url = str(order["url"])
             order_reward = money(order.get("reward"))
-            print(f"Order {order_id}  @{account}  {action}  {order_reward}  {url}")
+            UI.activity(f"{c('◐', CYAN)} #{order_id}  {action:<6}  @{account}  {order_reward}  {c(url, DIM)}")
             if self.dry_run:
-                print(c("  dry run, aksi tidak dijalankan dan order dilepas", DIM))
+                UI.activity(f"  {c('◇ dry run, aksi tidak dijalankan dan order dilepas', DIM)}")
                 self.safe_ignore(order_id, account)
+                done_count += 1
+                UI.live(UI.progress_line("Batch", done_count, len(orders), batch_started))
                 continue
+            order_started = time.time()
             try:
                 done = self.executor.execute(account, action, url)
                 self.stats.executed += 1
                 reports.append({"order_id": order_id, "account": account})
-                print(c(f"  beres {done}", GREEN))
+                UI.activity(f"  {c('✔ beres', GREEN)} {done}   {time.time() - order_started:.1f} detik")
                 log_event("executed", order_id=order_id, account=account, action=action, url=url)
             except Exception as exc:
                 self.stats.failed += 1
-                print(c(f"  gagal {exc}", RED))
+                UI.activity(f"  {c('✖ gagal', RED)} {exc}")
                 log_event("execute_failed", order_id=order_id, account=account, error=str(exc))
                 self.safe_ignore(order_id, account)
-            self.sleep(random.uniform(self.delay_min, self.delay_max), "Jeda manusia")
+            done_count += 1
+            UI.live(UI.progress_line("Batch", done_count, len(orders), batch_started))
+            UI._end_live()
+            self.sleep(random.uniform(self.delay_min, self.delay_max), "Jeda")
         if reports:
             self.send_reports(reports)
+        UI.panel_close()
         return True
 
     def safe_ignore(self, order_id: int, account: str) -> None:
@@ -501,13 +671,13 @@ class Runner:
             self.client.ignore(order_id, account)
             self.stats.ignored += 1
         except PrApiError as exc:
-            print(c(f"  lepas order gagal {exc.code}", YELLOW))
+            UI.activity(f"  {c('lepas order gagal ' + exc.code, YELLOW)}")
 
     def send_reports(self, reports: List[Dict[str, Any]]) -> None:
         try:
             payload = self.client.report(reports)
         except PrApiError as exc:
-            print(c(f"Report gagal {exc.code}", RED))
+            UI.note(f"Report gagal {exc.code}", color=RED)
             log_event("report_failed", code=exc.code, count=len(reports))
             return
         settled = int(payload.get("settled") or 0)
@@ -517,11 +687,11 @@ class Runner:
                 self.stats.earned += float(item.get("reward") or 0)
                 if item.get("status") == "on_check":
                     self.stats.on_check += 1
-                    print(f"Report order {item.get('order_id')} on check, dibayar sesudah aksi terlihat")
+                    UI.activity(f"{c('◐', YELLOW)} report #{item.get('order_id')}  on check, dibayar sesudah aksi terlihat")
                 else:
-                    print(c(f"Report order {item.get('order_id')} dibayar {money(item.get('reward'))}", GREEN))
+                    UI.activity(f"{c('✔', GREEN)} report #{item.get('order_id')}  dibayar {c(money(item.get('reward')), GREEN)}")
             else:
-                print(c(f"Report order {item.get('order_id')} error {item.get('error')}", YELLOW))
+                UI.activity(f"{c('✖', RED)} report #{item.get('order_id')}  error {item.get('error')}")
         log_event("reported", settled=settled, count=len(reports))
 
 
@@ -529,17 +699,23 @@ class Runner:
 def cmd_health(args: argparse.Namespace) -> int:
     banner()
     client = PrClient(load_api_key(required=False))
-    print_json(client.health())
+    health = client.health()
     key = load_api_key(required=False)
-    print(f"Key lokal {mask_key(key)}")
+    rows = [
+        f"API      : {c('● online', GREEN) if health.get('ok') else c('● bermasalah', RED)}"
+        f"  versi {health.get('version')}  redis {health.get('redis')}",
+        f"key lokal: {mask_key(key)}",
+    ]
+    UI.panel("HEALTH", rows)
     if key:
         services = client.services()
-        print(f"Service aktif {len(services)}")
+        srows = []
         for svc in sorted(services, key=lambda s: float(s.get("reward") or 0), reverse=True):
-            print(
-                f"  {svc.get('service_id')}  {svc.get('platform')}  {svc.get('action')}  "
-                f"{money(svc.get('reward'))}  terbuka {svc.get('available')}  {svc.get('name')}"
+            srows.append(
+                f"{c('◆', LIME)} {svc.get('name')}   {svc.get('platform')} {svc.get('action')}   "
+                f"{money(svc.get('reward'))}   terbuka {svc.get('available')}"
             )
+        UI.panel(f"SERVICE AKTIF · {len(services)}", srows or ["tidak ada service terbuka"])
     return 0
 
 
@@ -549,11 +725,15 @@ def cmd_services(args: argparse.Namespace) -> int:
     if args.json:
         print_json({"services": services})
         return 0
+    banner()
+    rows = []
     for svc in sorted(services, key=lambda s: float(s.get("reward") or 0), reverse=True):
-        print(
-            f"{svc.get('service_id')}\t{svc.get('platform')}\t{svc.get('action')}\t"
-            f"{money(svc.get('reward'))}\tterbuka {svc.get('available')}\t{svc.get('name')}"
+        rows.append(
+            f"{c('◆', LIME)} #{svc.get('service_id')}  {svc.get('name')}   "
+            f"{svc.get('platform')} {svc.get('action')}   {money(svc.get('reward'))}   "
+            f"terbuka {svc.get('available')}"
         )
+    UI.panel(f"SERVICE · {len(services)}", rows or ["tidak ada service terbuka"])
     return 0
 
 
@@ -613,8 +793,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
     stats = runner.run()
-    print(c("\nRingkasan akhir", BOLD))
-    print(stats.line())
+    UI.panel("RINGKASAN AKHIR", stats.panel_rows(), accent=LIME)
     return 0
 
 
@@ -637,9 +816,15 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     client = PrClient(load_api_key(required=False))
     health = client.health()
     checks.append(bool(health.get("ok")))
-    print(f"Selftest lokal {sum(checks)}/{len(checks)} lolos")
-    print(f"Health API ok {health.get('ok')} versi {health.get('version')} redis {health.get('redis')}")
-    print(f"Instagrapi path {INSTAGRAPI_PATH} ada {INSTAGRAPI_PATH.exists()}")
+    checks.append(_vlen(c("abc", LIME)) == 3)
+    checks.append(_trunc("abcdef", 4) == "abc…")
+    checks.append("█" in _ANSI_RE.sub("", UI.bar(1, 2)))
+    banner()
+    UI.panel("SELFTEST", [
+        f"cek lokal : {sum(checks)}/{len(checks)} lolos",
+        f"API       : ok {health.get('ok')}  versi {health.get('version')}  redis {health.get('redis')}",
+        f"instagrapi: {INSTAGRAPI_PATH}  ada {INSTAGRAPI_PATH.exists()}",
+    ], accent=GREEN if all(checks) else RED)
     return 0 if all(checks) else 1
 
 

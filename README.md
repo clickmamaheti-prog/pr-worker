@@ -42,6 +42,15 @@ Atau pakai env:
 export PR_API_KEY='prsa_xxx'
 ```
 
+## UI terminal premium
+
+Tampilan run memakai panel border charcoal lime, panel status API dan fleet,
+panel service aktif, progress bar batch nyata dengan persen elapsed dan ETA,
+baris aktivitas order berikon di dalam panel batch, countdown jeda manusia,
+dan panel statistik siklus. Progress update di tempat bila terminal mendukung,
+fallback rapi tanpa warna bila output diarahkan ke file. Python stdlib saja,
+tanpa dependency UI tambahan. Desain dirakit bersama Claude lewat Puter.
+
 ## Perintah
 
 ```bash
