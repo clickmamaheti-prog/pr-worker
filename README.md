@@ -37,6 +37,17 @@ Aman dijalankan ulang, sesi dan API key yang sudah ada tidak ditimpa, key
 dan password tidak pernah dicetak. Launcher `sosial` milik orang lain tidak
 ditimpa diam diam. Mode cek tanpa mengubah sistem: `bash install.sh --check`.
 
+Tampilan installer premium charcoal lime, border solid nyambung penuh,
+banner Pr.social Project Premium Script dan Created by: Vector, responsive
+40 sampai 120 kolom. Langkah install tampil sebagai 7 tahapan bernomor
+dengan status dan progress bar, output perintah berat seperti `pkg`, `apt`,
+`pip`, dan `git` diarahkan ke log `~/.cache/pr-worker/install.log`, layar
+hanya menampilkan ringkasan tahapnya. Bila tahap gagal, panel gagal
+menampilkan sebab dan akhir log. Prompt API key dan login IG fleet tampil
+dalam panel, ketikan tetap tersembunyi. `NO_COLOR=1` mematikan warna,
+output ke file atau pipe tetap terbaca bersih. Contoh tampilan tanpa
+mengubah sistem: `bash install.sh --simulate`.
+
 ## Pakai, tinggal ketik sosial
 
 Sesudah install selesai, dari terminal mana pun:
