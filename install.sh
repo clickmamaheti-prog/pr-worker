@@ -614,8 +614,13 @@ if [ -r /dev/tty ] && [ -s "$KEY_FILE" ]; then
       IFS= read -r IG_USER < /dev/tty || IG_USER=""
       if [ -n "${IG_USER:-}" ]; then
         .venv/bin/python pr_worker.py add instagram "$IG_USER" > /dev/tty 2>&1 || true
-        .venv/bin/python pr_worker.py login "$IG_USER" > /dev/tty 2>&1 \
-          || die "login gagal, ulangi manual dari menu sosial pilihan 6, atau: .venv/bin/python pr_worker.py login $IG_USER"
+        if ! .venv/bin/python pr_worker.py login "$IG_USER" > /dev/tty 2>&1; then
+          panel "LOGIN BELUM BERES" "$C_YELLOW" \
+            "Install tetap beres, login IG aja yang belum." \
+            "Tunggu beberapa menit, lalu login dari menu sosial pilihan 6." > /dev/tty
+          closing_panel "$PATH_READY" "$LAUNCHER_OK"
+          exit 0
+        fi
         panel "JALANKAN WORKER" "$C_LIME" \
           "Login beres. Langsung jalan run sekarang, atau lewati dan ketik sosial kapan pun." > /dev/tty
         printf '%sLangsung jalan run sekarang? [y/N] %s' "$C_LIME" "$C_RESET" > /dev/tty
