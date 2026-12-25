@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 BASE_URL = os.environ.get("PR_API_BASE", "https://api.pr.social/api/v1").rstrip("/")
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
@@ -55,6 +55,7 @@ DIM = "\033[2m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+IN_MENU = False  # di dalam menu banner tidak diulang
 
 
 def c(text: str, color: str) -> str:
@@ -136,8 +137,8 @@ class TermUI:
                     room = width
                 # Potong token panjang (URL) aman dengan elipsis di ujung baris.
                 plain = _ANSI_RE.sub("", tok)
-                cut = max(4, room - 1)
-                lines.append((cur + plain[:cut] + "…").rstrip())
+                cut = max(4, room)
+                lines.append((cur + plain[:cut]).rstrip())
                 tok = plain[cut:]
                 cur = ""
             if _vlen(cur) + _vlen(tok) > width:
@@ -151,9 +152,11 @@ class TermUI:
 
     def _rows(self, text: str) -> List[str]:
         out = []
-        for line in self._wrap(text, self.inner):
+        lead = min(len(text) - len(text.lstrip(" ")), self.inner // 2)
+        for line in self._wrap(text.lstrip(" "), self.inner - lead):
+            line = " " * lead + line
             pad = self.inner - _vlen(line)
-            out.append(f"{c('┃', DIM)} {line}{' ' * max(0, pad)} {c('┃', DIM)}")
+            out.append(f"{c('│', DIM)} {line}{' ' * max(0, pad)} {c('│', DIM)}")
         return out
 
     def _row(self, text: str = "") -> str:
@@ -176,33 +179,28 @@ class TermUI:
         return out
 
     def _top(self, title: str, accent: str) -> str:
-        label = f"━ {_trunc(title, self.width - 6)} " if title else "━"
-        return c("┏" + label + "━" * max(0, self.width - 2 - _vlen(label)) + "┓", accent)
+        label = f"─ {_trunc(title, self.width - 6)} " if title else "─"
+        return c("╭" + label + "─" * max(0, self.width - 2 - _vlen(label)) + "╮", accent)
+
+    def _bottom(self, accent: str = DIM) -> str:
+        return c("╰" + "─" * (self.width - 2) + "╯", accent)
 
     def panel(self, title: str, rows: List[Any], accent: str = LIME) -> None:
         self._end_live()
         print(self._top(title, accent))
         for row in self._expand(rows):
             print(row)
-        print(c("┗" + "━" * (self.width - 2) + "┛", DIM))
+        print(self._bottom(accent))
 
     def header(self, title: str, subtitle: str, right: str) -> None:
         self._end_live()
-        print(c("╔" + "═" * (self.width - 2) + "╗", LIME))
-        if self.narrow:
-            lines = [c(title, LIME + BOLD), c(subtitle, DIM),
-                     c("Created by: Vector", DIM), c(right, DIM)]
-        else:
-            left = f"{c(title, LIME + BOLD)}  {c('·', DIM)}  {subtitle}"
-            gap = self.inner - _vlen(left) - _vlen(right)
-            lines = [left + " " * max(1, gap) + c(right, DIM)] if gap >= 1 else \
-                [c(title, LIME + BOLD), f"{subtitle}  {c(right, DIM)}"]
-            lines.append(c("Created by: Vector", DIM))
-        for line in lines:
-            for phys in self._wrap(line, self.inner):
-                pad = self.inner - _vlen(phys)
-                print(f"{c('║', LIME)} {phys}{' ' * max(0, pad)} {c('║', LIME)}")
-        print(c("╚" + "═" * (self.width - 2) + "╝", LIME))
+        print(c("╭" + "─" * (self.width - 2) + "╮", MAGENTA))
+        for text, color in ((f"◆ {title}", MAGENTA + BOLD), (subtitle, CYAN),
+                            (f"Created by: Vector · {right}", ORANGE)):
+            for line in self._wrap(text, self.inner):
+                pad = " " * max(0, self.inner - _vlen(line))
+                print(f"{c('│', MAGENTA)} {c(line, color)}{pad} {c('│', MAGENTA)}")
+        print(c("╰" + "─" * (self.width - 2) + "╯", MAGENTA))
 
     def panel_open(self, title: str, rows: List[Any], accent: str = LIME) -> None:
         self._end_live()
@@ -212,7 +210,7 @@ class TermUI:
 
     def panel_close(self) -> None:
         self._end_live()
-        print(c("┗" + "━" * (self.width - 2) + "┛", DIM))
+        print(self._bottom())
 
     def note(self, text: str, color: str = YELLOW) -> None:
         self.panel("", [c(text, color)], accent=color)
@@ -300,6 +298,8 @@ def now_iso() -> str:
 
 
 def banner() -> None:
+    if IN_MENU:
+        return
     UI.header("PR WORKER PREMIUM", "Pr.social Project Premium Script", f"v{VERSION}")
     UI.panel("SESI", [
         ("basis", BASE_URL),
@@ -659,6 +659,14 @@ class Runner:
         return picked
 
     def run(self) -> Stats:
+        previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            return self._run()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+    def _run(self) -> Stats:
         signal.signal(signal.SIGINT, self.request_stop)
         signal.signal(signal.SIGTERM, self.request_stop)
         health = self.client.health()
@@ -689,7 +697,16 @@ class Runner:
 
         while not self.stop:
             self.stats.cycles += 1
-            services = self.pick_services()
+            try:
+                services = self.pick_services()
+            except PrApiError as exc:
+                if not (exc.code in {"network_error", "bad_response"} or exc.status >= 500):
+                    raise
+                UI.note(f"Koneksi bermasalah ({exc.code}), coba lagi 30 detik.")
+                self.sleep(30, "Ulang")
+                if self.max_cycles and self.stats.cycles >= self.max_cycles:
+                    break
+                continue
             if not services:
                 UI.note("Tidak ada service Instagram like atau follow yang terbuka.")
                 self.sleep(60, "Cek ulang")
@@ -740,8 +757,10 @@ class Runner:
         UI.panel_open(f"BATCH · {name} · {len(orders)} order", [
             UI.progress_line("Batch", 0, len(orders), batch_started),
         ])
-        for order in orders:
+        for index, order in enumerate(orders):
             if self.stop:
+                for rest in orders[index:]:
+                    self.safe_ignore(int(rest["order_id"]), str(rest["account"]))
                 break
             order_id = int(order["order_id"])
             account = str(order["account"])
@@ -878,12 +897,39 @@ def cmd_limits(args: argparse.Namespace) -> int:
     return 0
 
 
+def login_hint(kind: str) -> str:
+    """Terjemahkan nama exception instagrapi jadi langkah berikutnya."""
+    sessionid = "sosial login NAMA --sessionid"
+    if kind == "BadPassword":
+        return "Password ditolak. Cek lagi; kalau yakin benar, coba jaringan lain."
+    if kind == "TwoFactorRequired":
+        return f"Akun memakai 2FA. Login dengan: {sessionid}"
+    if "Challenge" in kind or "Checkpoint" in kind:
+        return "Instagram minta verifikasi. Selesaikan di aplikasi Instagram, lalu ulangi."
+    if kind in {"PleaseWaitFewMinutes", "RateLimitError", "ClientThrottledError", "FeedbackRequired"}:
+        return "Instagram membatasi sementara. Tunggu beberapa menit, lalu ulangi."
+    if "Connection" in kind:
+        return "Tidak bisa terhubung ke Instagram. Cek internet atau proxy."
+    if kind == "RuntimeError":
+        return "Library Instagram belum siap. Jalankan installer lagi."
+    return f"Ulangi beberapa menit lagi, atau pakai: {sessionid}"
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     executor = InstagramExecutor(proxy=args.proxy)
     sessionid = ""
     if args.sessionid:
         sessionid = getpass.getpass("Sessionid Instagram, tidak dicetak: ")
-    executor.login(args.username, sessionid=sessionid)
+    try:
+        executor.login(args.username, sessionid=sessionid)
+    except Exception as exc:  # KeyboardInterrupt sengaja tidak ditangkap
+        kind = type(exc).__name__
+        log_event("login_failed", account=normalize_username(args.username), error=kind)
+        UI.panel("LOGIN BELUM BERHASIL", [
+            login_hint(kind),
+            f"Kode: {kind}",
+        ], accent=YELLOW)
+        return 1
     print(c(f"Sesi @{normalize_username(args.username)} tersimpan rapi.", GREEN))
     return 0
 
@@ -958,7 +1004,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
 
 MENU_OPTIONS = [
     "Jalankan worker",
-    "Cek status dan saldo key",
+    "Cek status API dan key",
     "Lihat service aktif",
     "Lihat akun fleet",
     "Tambah akun IG fleet",
@@ -966,7 +1012,7 @@ MENU_OPTIONS = [
     "Lihat batas dan limit",
     "Keluar",
 ]
-MENU_FOOTER = "Ketik nomor lalu Enter. Ctrl+C untuk keluar."
+MENU_FOOTER = "Ketik nomor lalu Enter."
 _SECRET_FIELD_RE = re.compile(
     r'("(?:api_token|api_key|password|sessionid|token|secret)"\s*:\s*")[^"]*(")',
     re.IGNORECASE,
@@ -994,8 +1040,8 @@ def _menu_key_label() -> str:
     try:
         key = load_api_key(required=False)
     except SystemExit:
-        key = ""
-    return "****" + key[-4:] if len(key) >= 4 else "****----"
+        return "tidak valid"
+    return "****" + key[-4:] if len(key) >= 4 else "belum ada"
 
 
 def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
@@ -1013,10 +1059,11 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
     ascii_mode = os.environ.get("SOSIAL_ASCII") == "1"
     use_color = force_color or (sys.stdout.isatty() and os.environ.get("NO_COLOR") is None)
     if ascii_mode:
-        tl, tr, bl, br, hz, vt = "+", "+", "+", "+", "=", "|"
+        tl, tr, bl, br, hz, vt = "+", "+", "+", "+", "-", "|"
+        ml, mr = "+", "+"
     else:
-        # Border solid nyambung penuh, garis berat, jangan patah patah.
-        tl, tr, bl, br, hz, vt = "╭", "╮", "╰", "╯", "━", "┃"
+        tl, tr, bl, br, hz, vt = "╭", "╮", "╰", "╯", "─", "│"
+        ml, mr = "├", "┤"
 
     def paint(text: str, code: str) -> str:
         return f"{code}{text}{RESET}" if use_color else text
@@ -1051,12 +1098,17 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
             lines.append(cur)
         return lines
 
+    def divider() -> str:
+        return paint(ml + hz * (box_w - 2) + mr, DIM)
+
     lines = [paint(tl + hz * (box_w - 2) + tr, MAGENTA)]
-    lines.append(row("PR WORKER PREMIUM", MAGENTA + BOLD))
+    lines.append(row("◆ PR WORKER PREMIUM", MAGENTA + BOLD))
     for phys in wrap_plain("Pr.social Project Premium Script", inner):
         lines.append(row(phys, CYAN))
-    lines.append(row("Created by: Vector", ORANGE))
-    lines.append(row(f"Key: {key_label or _menu_key_label()}  v{VERSION}", YELLOW))
+    for phys in wrap_plain(f"Created by: Vector · v{VERSION}", inner):
+        lines.append(row(phys, ORANGE))
+    lines.append(row(f"Key: {key_label or _menu_key_label()}", YELLOW))
+    lines.append(divider())
 
     _mc=[CYAN,BLUE,MAGENTA,ORANGE,YELLOW,CYAN,LIME,RED]
     items = [f"{paint(str(i), _mc[i-1]+BOLD)} {label}" for i, label in enumerate(MENU_OPTIONS, 1)]
@@ -1072,41 +1124,71 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
             for phys in wrap_plain(item, inner):
                 lines.append(row(phys))
 
-    for phys in wrap_plain(MENU_FOOTER, inner):
+    lines.append(divider())
+    footer = MENU_FOOTER
+    if not any(SESSION_DIR.glob("*.json")):
+        footer = "Pertama kali? Pilih 5, lalu 6, lalu 1."
+    for phys in wrap_plain(footer, inner):
         lines.append(row(phys, DIM))
     lines.append(paint(bl + hz * (box_w - 2) + br, CYAN))
     return [line for line in lines if line.strip()]
 
 
-def _menu_panel(title: str, text: str) -> None:
-    cols = shutil.get_terminal_size((80, 24)).columns
-    ui = TermUI(width=min(cols, 100))
-    rows = [line for line in sanitize_output(text).strip().splitlines() if line.strip()]
-    ui.panel(title, rows[:40] or ["tidak ada output"])
+def _pretty(value: Any, depth: int = 0) -> Iterable[str]:
+    """JSON API jadi daftar yang terbaca di layar sempit."""
+    pad = "  " * depth
+    if isinstance(value, dict):
+        for key, item in value.items():
+            label = str(key).replace("_", " ")
+            if isinstance(item, (dict, list)) and item:
+                yield f"{pad}{label}"
+                yield from _pretty(item, depth + 1)
+            else:
+                yield f"{pad}{label}: {'-' if item in (None, '', [], {}) else item}"
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (dict, list)):
+                for index, line in enumerate(_pretty(item)):
+                    yield pad + ("• " if index == 0 else "  ") + line
+            else:
+                yield f"{pad}• {item}"
+    else:
+        yield f"{pad}{value}"
 
 
-def _menu_run_action(title: str, func: Callable[[], int], capture: bool = True) -> None:
-    """Jalankan satu aksi menu, hasil tampil panel, lalu Enter kembali."""
+def _menu_panel(title: str, text: str, accent: str = LIME) -> None:
+    ui = TermUI(width=min(shutil.get_terminal_size((80, 24)).columns, 80))
+    text = sanitize_output(text).strip()
+    try:
+        rows = list(_pretty(json.loads(text)))
+    except ValueError:
+        rows = [line for line in text.splitlines() if line.strip()]
+    if len(rows) > 60:
+        rows = rows[:60] + [f"... {len(rows) - 60} baris lagi, pakai perintah CLI"]
+    ui.panel(title, rows or ["tidak ada data"], accent=accent)
+
+
+def _menu_run_action(title: str, func: Callable[[], int], capture: bool = False) -> None:
+    """Jalankan satu aksi menu lalu Enter kembali. capture hanya untuk JSON."""
     try:
         if capture:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 func()
-            _menu_panel(title, buf.getvalue() or "Beres.")
+            _menu_panel(title, buf.getvalue())
         else:
             func()
-            _menu_panel(title, "Beres.")
     except PrApiError as exc:
         safe = {k: v for k, v in exc.payload.items() if k != "api_token"}
-        _menu_panel(title, f"Error API {exc.code}\n{json.dumps(safe, indent=2, ensure_ascii=False)}")
+        _menu_panel(title, "\n".join([f"Error API {exc.code}", *_pretty(safe)]), RED)
     except SystemExit as exc:
-        _menu_panel(title, str(exc) or "Berhenti.")
+        _menu_panel(title, str(exc) or "Berhenti.", YELLOW)
     except KeyboardInterrupt:
-        _menu_panel(title, "Dihentikan.")
+        _menu_panel(title, "Dihentikan.", YELLOW)
     except Exception as exc:  # pesan rapi, menu tetap hidup
-        _menu_panel(title, f"Gagal: {exc}")
+        _menu_panel(title, f"Gagal: {exc}", RED)
     try:
-        input("Enter kembali ke menu...")
+        input(c("Enter kembali ke menu...", DIM))
     except (EOFError, KeyboardInterrupt):
         raise EOFError
 
@@ -1116,6 +1198,8 @@ def _menu_ask(prompt: str) -> str:
 
 
 def cmd_menu(args: argparse.Namespace) -> int:
+    global IN_MENU
+    IN_MENU = True
     message = ""
     while True:
         for line in render_menu():
@@ -1124,12 +1208,12 @@ def cmd_menu(args: argparse.Namespace) -> int:
             print(c(message, YELLOW))
             message = ""
         try:
-            choice = input("Pilih [1-8]: ").strip()
+            choice = input(c("› ", MAGENTA) + "Pilih [1-8]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\nKeluar.")
             return 0
         try:
-            if choice == "8":
+            if choice in {"8", "q"}:
                 print("Keluar.")
                 return 0
             elif choice == "1":
@@ -1142,7 +1226,6 @@ def cmd_menu(args: argparse.Namespace) -> int:
                     lambda: cmd_run(argparse.Namespace(
                         batch=batch, cycles=0, delay_min=15.0, delay_max=35.0,
                         dry_run=False, proxy="")),
-                    capture=False,
                 )
             elif choice == "2":
                 _menu_run_action("STATUS", lambda: cmd_health(argparse.Namespace()))
@@ -1150,14 +1233,14 @@ def cmd_menu(args: argparse.Namespace) -> int:
                 _menu_run_action("SERVICE", lambda: cmd_services(argparse.Namespace(json=False)))
             elif choice == "4":
                 _menu_run_action("AKUN FLEET", lambda: cmd_accounts(
-                    argparse.Namespace(platform="", status="active")))
+                    argparse.Namespace(platform="", status="active")), capture=True)
             elif choice == "5":
                 username = _menu_ask("Username IG fleet: ")
                 if not username:
                     message = "Username kosong, dibatalkan."
                     continue
                 _menu_run_action("TAMBAH AKUN", lambda: cmd_add(
-                    argparse.Namespace(platform="instagram", usernames=username)))
+                    argparse.Namespace(platform="instagram", usernames=username)), capture=True)
             elif choice == "6":
                 username = _menu_ask("Username IG fleet: ")
                 if not username:
@@ -1167,11 +1250,10 @@ def cmd_menu(args: argparse.Namespace) -> int:
                 # tidak disimpan, tidak dilog. Aksi ini tidak dicapture supaya
                 # prompt getpass tetap jalan di terminal.
                 _menu_run_action("LOGIN IG", lambda: cmd_login(
-                    argparse.Namespace(username=username, sessionid=False, proxy="")),
-                    capture=False)
+                    argparse.Namespace(username=username, sessionid=False, proxy="")))
             elif choice == "7":
                 _menu_run_action("BATAS DAN LIMIT", lambda: cmd_limits(
-                    argparse.Namespace(usernames="")))
+                    argparse.Namespace(usernames="")), capture=True)
             else:
                 message = "Pilihan tidak dikenal, ketik nomor 1 sampai 8."
         except EOFError:
@@ -1270,6 +1352,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         print("\nBerhenti.")
         return 130
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(c(f"Gagal: {exc}", RED), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@
 # Bila tahap gagal, sebab persis dari ekor log ditampilkan dalam panel.
 set -euo pipefail
 
-INSTALLER_VERSION="1.3.1"
+INSTALLER_VERSION="1.4.0"
 REPO_URL="${PR_WORKER_REPO:-https://github.com/clickmamaheti-prog/pr-worker.git}"
 INSTALL_DIR="${PR_WORKER_DIR:-$HOME/pr-worker}"
 LOG_FILE="${PR_INSTALL_LOG:-$HOME/.cache/pr-worker/install.log}"
@@ -26,13 +26,16 @@ esac
 # Warna hanya bila stdout terminal dan NO_COLOR tidak diisi. Output ke file
 # atau pipe tetap terbaca bersih tanpa kode warna.
 # ---------------------------------------------------------------------------
+# Saat "curl | bash" stdin adalah pipa dan tput bisa jatuh ke 80, jadi
+# ukuran diambil langsung dari terminal (/dev/tty).
+has_tty() { (: </dev/tty >/dev/tty) 2>/dev/null; }
 UI_COLS="${PR_INSTALL_WIDTH:-${COLUMNS:-}}"
-if ! printf '%s' "$UI_COLS" | grep -Eq '^[0-9]+$'; then
-  UI_COLS="$(tput cols 2>/dev/null || printf '80')"
+if [ -z "$UI_COLS" ] && has_tty; then
+  UI_COLS="$( (stty size </dev/tty) 2>/dev/null | awk '{print $2}')"
 fi
-printf '%s' "$UI_COLS" | grep -Eq '^[0-9]+$' || UI_COLS=80
+printf '%s' "$UI_COLS" | grep -Eq '^[1-9][0-9]*$' || UI_COLS="$(tput cols 2>/dev/null || printf '80')"
 UI_W="$UI_COLS"
-[ "$UI_W" -gt 80 ] && UI_W=80
+[ "$UI_W" -gt 72 ] && UI_W=72
 [ "$UI_W" -lt 24 ] && UI_W=24
 UI_INNER=$((UI_W - 4))
 
@@ -43,7 +46,7 @@ if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
   fi
 fi
 if [ "$USE_COLOR" = 1 ]; then
-  C_BG=$'\033[48;5;235m'
+  C_BG=""
   C_FG=$'\033[38;5;253m'
   C_LIME=$'\033[38;5;154m'
   C_DIM=$'\033[38;5;245m'
@@ -91,10 +94,14 @@ repeat_char() { # karakter jumlah
 
 # Bungkus teks ke lebar tertentu, token panjang dipotong paksa.
 wrap_text() { # teks lebar
+  # Trap Ctrl+C bisa jalan saat "IFS= read", jadi IFS dipulihkan di sini.
+  local IFS=$' \t\n'
   local text="$1" width="$2" line="" word rest
   [ "$width" -lt 8 ] && width=8
+  set -f
   # shellcheck disable=SC2086
   set -- $text
+  set +f
   if [ "$#" = 0 ]; then
     printf '\n'
     return 0
@@ -138,46 +145,39 @@ wrap_text() { # teks lebar
   return 0
 }
 
-ui_row() { # teks warna_teks
-  local text="$1" color="${2:-$C_FG}" pad
+ui_row() { # teks warna_teks warna_border
+  local text="$1" color="${2:-$C_FG}" edge="${3:-$C_DIM}" pad
   pad=$((UI_INNER - $(vlen "$text")))
   [ "$pad" -lt 0 ] && pad=0
-  printf '%s┃%s %s%s%s %s┃%s\n' \
-    "$C_BG$C_LIME" "$color" "$text" "$(repeat_char ' ' "$pad")" \
-    "$C_BG" "$C_LIME" "$C_RESET"
+  printf '%s│%s %s%s%s%s %s│%s\n' "$edge" "$C_RESET" "$color" "$text" \
+    "$C_RESET" "$(repeat_char ' ' "$pad")" "$edge" "$C_RESET"
 }
 
 ui_top() { # judul warna
-  local title="$1" color="${2:-$C_LIME}" fill
-  if [ -n "$title" ]; then
-    fill=$((UI_W - $(vlen "$title") - 5))
-    [ "$fill" -lt 0 ] && fill=0
-    printf '%s┏━ %s %s┓%s\n' "$C_BG$color" "$title" \
-      "$(repeat_char '━' "$fill")" "$C_RESET"
-  else
-    printf '%s┏%s┓%s\n' "$C_BG$color" \
-      "$(repeat_char '━' $((UI_W - 2)))" "$C_RESET"
-  fi
+  local title="$1" color="${2:-$C_CYAN}" fill
+  fill=$((UI_W - $(vlen "$title") - 5))
+  [ "$fill" -lt 0 ] && fill=0
+  printf '%s╭─ %s%s%s%s %s╮%s\n' "$color" "$C_BOLD" "$title" "$C_RESET" \
+    "$color" "$(repeat_char '─' "$fill")" "$C_RESET"
 }
 
 ui_bottom() { # warna
-  local color="${1:-$C_LIME}"
-  printf '%s┗%s┛%s\n' "$C_BG$color" \
-    "$(repeat_char '━' $((UI_W - 2)))" "$C_RESET"
+  printf '%s╰%s╯%s\n' "${1:-$C_CYAN}" "$(repeat_char '─' $((UI_W - 2)))" "$C_RESET"
 }
 
 # panel JUDUL WARNA baris...
 panel() {
   local title="$1" color="$2"
   shift 2
+  clear_line
   ui_top "$title" "$color"
   local line wrapped
   for line in "$@"; do
     if [ -z "$line" ]; then
-      ui_row "" "$C_FG"
+      ui_row "" "$C_FG" "$color"
     else
       while IFS= read -r wrapped; do
-        ui_row "$wrapped" "$C_FG"
+        ui_row "$wrapped" "$C_FG" "$color"
       done <<EOF
 $(wrap_text "$line" "$UI_INNER")
 EOF
@@ -187,56 +187,51 @@ EOF
 }
 
 banner() {
-  local fill=$((UI_W - 2))
-  printf '%s╔%s╗%s\n' "$C_BG$C_MAGENTA" "$(repeat_char '═' "$fill")" "$C_RESET"
-  local line pad
-  for line in \
-    "PR WORKER PREMIUM" \
-    "Pr.social Project Premium Script" \
-    "Created by: Vector" \
-    "Installer Premium v$INSTALLER_VERSION"; do
-    pad=$((UI_INNER - $(vlen "$line")))
-    [ "$pad" -lt 0 ] && pad=0
-    if [ "$line" = "PR WORKER PREMIUM" ]; then
-      printf '%s║%s %s%s%s%s %s║%s\n' "$C_BG$C_MAGENTA" "$C_MAGENTA$C_BOLD" \
-        "$line" "$(repeat_char ' ' "$pad")" "$C_RESET" "$C_BG" "$C_LIME" "$C_RESET"
-    else
-      printf '%s║%s %s%s%s %s║%s\n' "$C_BG$C_CYAN" "$C_FG" \
-        "$line" "$(repeat_char ' ' "$pad")" "$C_BG" "$C_LIME" "$C_RESET"
-    fi
-  done
-  printf '%s╚%s╝%s\n' "$C_BG$C_CYAN" "$(repeat_char '═' "$fill")" "$C_RESET"
-}
-
-progress_bar() { # selesai total [lebar]
-  local done="$1" total="$2" width filled empty pct
-  width="${3:-$((UI_INNER - 6))}"
-  [ "$width" -lt 8 ] && width=8
-  [ "$width" -gt 40 ] && width=40
-  filled=$((done * width / total))
-  empty=$((width - filled))
-  pct=$((done * 100 / total))
-  printf '%s%s%s%s %s%%' \
-    "$C_LIME" "$(repeat_char '█' "$filled")" \
-    "$C_DIM" "$(repeat_char '░' "$empty")" "$pct"
+  printf '\n%s╭%s╮%s\n' "$C_MAGENTA" "$(repeat_char '─' $((UI_W - 2)))" "$C_RESET"
+  ui_row "◆ PR WORKER PREMIUM" "$C_MAGENTA$C_BOLD" "$C_MAGENTA"
+  ui_row "Pr.social Project Premium Script" "$C_CYAN" "$C_MAGENTA"
+  ui_row "Created by: Vector · v$INSTALLER_VERSION" "$C_ORANGE" "$C_MAGENTA"
+  ui_bottom "$C_MAGENTA"
 }
 
 TOTAL_STEPS=7
 CURRENT_STEP=0
 CURRENT_LABEL=""
 
+clear_line() { if [ -t 1 ]; then printf '\r\033[K'; fi; }
+
+step_color() {
+  case "$CURRENT_STEP" in
+    1|6) printf '%s' "$C_CYAN" ;; 2) printf '%s' "$C_BLUE" ;;
+    3) printf '%s' "$C_MAGENTA" ;; 4) printf '%s' "$C_ORANGE" ;;
+    5) printf '%s' "$C_YELLOW" ;; *) printf '%s' "$C_LIME" ;;
+  esac
+}
+
+# Baris sementara, nanti ditimpa step_done sehingga satu tahap = satu baris.
 step_begin() { # nomor label
   CURRENT_STEP="$1"
   CURRENT_LABEL="$2"
-  local sc="$C_LIME"
-  case "$1" in 1) sc="$C_CYAN";; 2) sc="$C_BLUE";; 3) sc="$C_MAGENTA";; 4) sc="$C_ORANGE";; 5) sc="$C_YELLOW";; 6) sc="$C_CYAN";; 7) sc="$C_LIME";; esac
-  printf '%s[%s/%s]%s %s...
-' "$C_LIME" "$1" "$TOTAL_STEPS" "$C_RESET" "$2"
+  if [ -t 1 ]; then
+    printf '\r\033[K%s● %s/%s%s %s' "$(step_color)" "$1" "$TOTAL_STEPS" "$C_RESET" "$2"
+  fi
 }
 
-step_done() { # catatan opsional
-  printf '%s✔%s %s
-' "$C_LIME" "$C_RESET" "${1:-beres}"
+step_done() { # catatan pendek opsional, mark opsional
+  local note="${1:-}" mark="${2:-✔}" mc="$C_LIME" head
+  [ "$mark" = "!" ] && mc="$C_YELLOW"
+  head="$CURRENT_STEP/$TOTAL_STEPS $CURRENT_LABEL"
+  clear_line
+  printf '%s%s%s %s%s%s %s' "$mc" "$mark" "$C_RESET" "$(step_color)" \
+    "$CURRENT_STEP/$TOTAL_STEPS" "$C_RESET" "$CURRENT_LABEL"
+  if [ -n "$note" ]; then
+    if [ $(($(vlen "$head") + $(vlen "$note") + 5)) -le "$UI_W" ]; then
+      printf ' %s· %s%s' "$C_DIM" "$note" "$C_RESET"
+    else
+      printf '\n      %s%s%s' "$C_DIM" "$note" "$C_RESET"
+    fi
+  fi
+  printf '\n'
 }
 
 log_tail_lines() { # jumlah baris
@@ -261,6 +256,7 @@ EOF
 }
 
 die() { # pesan
+  clear_line
   if [ "$CURRENT_STEP" -gt 0 ]; then
     panel "GAGAL" "$C_RED" \
       "Tahap $CURRENT_STEP/$TOTAL_STEPS: $CURRENT_LABEL" \
@@ -299,44 +295,23 @@ log_init() {
   } >> "$LOG_FILE" 2>/dev/null || true
 }
 
-# Jalankan perintah berat: output ke log, layar spinner dan ringkasan saja.
+# Jalankan perintah berat: output ke log, layar satu baris spinner saja.
 run_logged() { # label perintah...
   local label="$1"
   shift
   printf '\n--- %s ---\n' "$label" >> "$LOG_FILE" 2>/dev/null || true
   "$@" >> "$LOG_FILE" 2>&1 &
   CHILD_PID=$!
-  local frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' i=0 started=$SECONDS status=0
+  local frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) i=0 started=$SECONDS status=0 short
+  short="${label:0:$((UI_W - 14))}"
   if [ -t 1 ]; then
     while kill -0 "$CHILD_PID" 2>/dev/null; do
-      local frame="${frames:$((i % 10)):1}"
-      printf '\r%s%s%s %s · %s dtk%s' "$C_LIME" "$frame" "$C_RESET" \
-        "$label" "$((SECONDS - started))" $'\033[K'
+      printf '\r\033[K%s%s%s %s · %s dtk' "$(step_color)" "${frames[$((i % 10))]}" \
+        "$C_RESET" "$short" "$((SECONDS - started))"
       i=$((i + 1))
       sleep 0.2
     done
-    printf '\r%s' $'\033[K'
-  fi
-  wait "$CHILD_PID" || status=$?
-  CHILD_PID=""
-  return "$status"
-}
-
-run_logged_eval() { # label string_perintah
-  local label="$1" cmd="$2"
-  printf '\n--- %s ---\n' "$label" >> "$LOG_FILE" 2>/dev/null || true
-  bash -c "$cmd" >> "$LOG_FILE" 2>&1 &
-  CHILD_PID=$!
-  local frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' i=0 started=$SECONDS status=0
-  if [ -t 1 ]; then
-    while kill -0 "$CHILD_PID" 2>/dev/null; do
-      local frame="${frames:$((i % 10)):1}"
-      printf '\r%s%s%s %s · %s dtk%s' "$C_LIME" "$frame" "$C_RESET" \
-        "$label" "$((SECONDS - started))" $'\033[K'
-      i=$((i + 1))
-      sleep 0.2
-    done
-    printf '\r%s' $'\033[K'
+    clear_line
   fi
   wait "$CHILD_PID" || status=$?
   CHILD_PID=""
@@ -359,7 +334,7 @@ else
   if command -v apt-get >/dev/null 2>&1; then
     SUDO=""
     [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-    PKG_INSTALL="$SUDO apt-get update && $SUDO apt-get install -y python3 python3-venv python3-pip git build-essential libffi-dev libssl-dev libjpeg-dev zlib1g-dev pkg-config"
+    PKG_INSTALL="$SUDO apt-get update; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-venv python3-pip git build-essential libffi-dev libssl-dev libjpeg-dev zlib1g-dev pkg-config"
   elif command -v dnf >/dev/null 2>&1; then
     SUDO=""
     [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
@@ -386,55 +361,45 @@ fi
 LAUNCHER="$BIN_DIR/sosial"
 
 closing_panel() { # path_ready launcher_ok
+  local start="Ketik: sosial" order="Pertama kali: 5 tambah akun, 6 login, 1 jalan."
   if [ "$2" != 1 ]; then
-    panel "INSTALL BERES" "$C_LIME" \
-      "Script terpasang di $INSTALL_DIR." \
-      "Launcher sosial tidak ditimpa karena file $LAUNCHER bukan milik PR Worker." \
-      "Hapus atau pindah file itu lalu ulangi installer bila mau perintah sosial." \
-      "Menu interaktif: pilih nomor lalu Enter."
-  elif [ "$1" = 1 ]; then
-    panel "INSTALL BERES" "$C_LIME" \
-      "Tinggal ketik: sosial" \
-      "Menu interaktif kebuka, pilih nomor lalu Enter." \
-      "Log install: $LOG_FILE"
-  else
-    panel "INSTALL BERES" "$C_LIME" \
-      "Jalanin: source ~/.bashrc lalu ketik: sosial" \
-      "PATH sudah ditambah ke shell profile." \
-      "Menu interaktif kebuka, pilih nomor lalu Enter." \
-      "Log install: $LOG_FILE"
+    start="Jalankan: $INSTALL_DIR/run.sh menu (file $LAUNCHER milik program lain, tidak ditimpa)."
+  elif [ "$1" != 1 ]; then
+    start="Jalankan baris di bawah panel, lalu ketik: sosial"
+  fi
+  compgen -G "$INSTALL_DIR/sessions/*.json" >/dev/null && order="Akun sudah login. Pilih 1 untuk jalan."
+  panel "✔ INSTALL BERES" "$C_LIME" "$start" "$order" "Log: $LOG_FILE"
+  # Di luar panel supaya utuh saat disalin.
+  if [ "$2" = 1 ] && [ "$1" != 1 ]; then
+    printf '\n  %sexport PATH="$HOME/.local/bin:$PATH"%s\n\n' "$C_CYAN" "$C_RESET"
   fi
 }
 
 banner
-panel "INFO INSTALASI" "$C_CYAN" \
-  "Platform: $PLATFORM" \
-  "Folder: $INSTALL_DIR" \
-  "Repo: $REPO_URL" \
-  "Launcher: $LAUNCHER"
+printf '%s%s%s · %s\n\n' "$C_CYAN" "$PLATFORM" "$C_RESET" "$INSTALL_DIR"
 
 # --- mode simulasi tampilan, data contoh, tidak mengubah apa pun ------------
 if [ "$SIMULATE" = 1 ]; then
   panel "SIMULASI" "$C_YELLOW" \
     "Ini contoh tampilan installer, tidak ada yang dipasang atau diubah."
   step_begin 1 "Paket sistem"
-  step_done "python, git, dan dependency build siap."
+  step_done "python dan git siap"
   step_begin 2 "Clone atau update repo"
-  step_done "Repo siap di $INSTALL_DIR."
+  step_done "siap"
   step_begin 3 "Venv dan dependency Python"
-  step_done "Apigram dan dependency lain terpasang."
+  step_done "terpasang"
   step_begin 4 "Folder config dan sesi"
-  step_done "Izin ketat, sesi lama tidak ditimpa."
+  step_done "izin ketat"
   panel "API KEY PR.SOCIAL" "$C_MAGENTA" \
     "Tempel API key pr.social di prompt berikutnya." \
     "Ketikan tidak tampil di layar, tidak dicetak, tidak dilog." \
     "Kosongkan lalu Enter untuk lewati."
   step_begin 5 "API key"
-  step_done "API key tersimpan izin 600."
+  step_done "tersimpan izin 600"
   step_begin 6 "Cek kesehatan"
-  step_done "Selftest lolos."
+  step_done "selftest lolos"
   step_begin 7 "Launcher sosial"
-  step_done "Launcher terpasang dan terverifikasi."
+  step_done "perintah sosial siap"
   closing_panel 1 1
   exit 0
 fi
@@ -473,27 +438,52 @@ fi
 log_init
 
 # --- tahap 1: paket sistem ---------------------------------------------------
+# Fork instagrapi butuh Python 3.11 ke atas.
+PY=""
+find_python() {
+  local p
+  for p in python3 python3.13 python3.12 python3.11; do
+    if "$p" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+      PY="$p"; return 0
+    fi
+  done
+  return 1
+}
+venv_ok() { # folder_repo
+  "$1/.venv/bin/python" -c 'import sys, pip; sys.exit(sys.version_info < (3, 11))' 2>/dev/null
+}
+
+# Prompt password sudo harus muncul sebelum output dialihkan ke log.
+sudo_ready() {
+  [ "${SUDO:-}" = "sudo" ] || return 0
+  sudo -n true 2>/dev/null && return 0
+  has_tty || return 1
+  clear_line
+  printf '%sButuh sudo untuk paket sistem. Password tidak tampil.%s\n' "$C_YELLOW" "$C_RESET"
+  sudo -v </dev/tty
+}
+
 step_begin 1 "Paket sistem"
-if ! command -v python3 >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-  [ -n "$PKG_INSTALL" ] || die "python3 atau git belum ada dan manajer paket tidak dikenal. Pasang manual lalu ulangi."
-  run_logged_eval "Memasang paket sistem, bisa lama di HP" "$PKG_INSTALL" \
-    || die "pasang paket sistem gagal, cek koneksi lalu ulangi installer"
-else
-  # Dependency build native instagrapi, best effort, tidak fatal bila gagal
-  # karena wheel siap pakai mungkin tersedia untuk platform ini.
-  if [ -n "$PKG_INSTALL" ]; then
-    run_logged_eval "Memastikan dependency build tersedia" "$PKG_INSTALL" \
-      || warn_panel "Paket build tidak lengkap, lanjut. Pip akan mencoba wheel siap pakai." log
+HAVE_BASE=0
+command -v git >/dev/null 2>&1 && find_python && HAVE_BASE=1
+if [ "$HAVE_BASE" = 1 ] && venv_ok "$INSTALL_DIR"; then
+  : # Pasang ulang atau update: tidak perlu sudo lagi.
+elif [ -n "$PKG_INSTALL" ] && sudo_ready; then
+  if ! run_logged "Memasang paket sistem" bash -c "$PKG_INSTALL"; then
+    [ "$HAVE_BASE" = 1 ] || die "pasang paket sistem gagal, cek koneksi lalu ulangi installer"
+    warn_panel "Paket build tidak lengkap, lanjut dengan wheel siap pakai." log
   fi
+elif [ "$HAVE_BASE" != 1 ]; then
+  die "python3 atau git belum ada dan tidak bisa dipasang otomatis (butuh sudo atau manajer paket)."
 fi
-command -v python3 >/dev/null 2>&1 || die "python3 tidak ditemukan sesudah pasang paket"
 command -v git >/dev/null 2>&1 || die "git tidak ditemukan sesudah pasang paket"
-step_done "python3 dan git siap."
+find_python || die "butuh Python 3.11 atau lebih baru, yang ada: $(python3 --version 2>&1 || true). Pasang Python 3.11+ (Termux: pkg upgrade python. Ubuntu 22.04: sudo apt install python3.11 python3.11-venv) lalu ulangi."
+step_done "$("$PY" --version 2>&1) dan git siap"
 
 # --- tahap 2: clone atau update ----------------------------------------------
 step_begin 2 "Clone atau update repo"
 if [ -d "$INSTALL_DIR/.git" ]; then
-  run_logged "Update repo" git -C "$INSTALL_DIR" pull --ff-only \
+  run_logged "Update repo" git -C "$INSTALL_DIR" -c core.fileMode=false pull --ff-only \
     || warn_panel "Update gagal, pakai versi lokal yang ada." log
 elif [ -f "$INSTALL_DIR/pr_worker.py" ]; then
   : # Folder sudah berisi script, pakai apa adanya.
@@ -502,32 +492,33 @@ else
     || die "clone gagal, cek koneksi lalu ulangi"
 fi
 cd "$INSTALL_DIR"
-step_done "Repo siap di $INSTALL_DIR."
+step_done "siap"
 
 # --- tahap 3: venv dan requirements -------------------------------------------
 step_begin 3 "Venv dan dependency Python"
-if [ ! -x ".venv/bin/python" ]; then
-  run_logged "Membuat venv" python3 -m venv .venv \
+if ! venv_ok .; then
+  run_logged "Membuat venv" "$PY" -m venv --clear .venv \
     || die "buat venv gagal. Di Linux pasang python3-venv, di Termux ulangi pkg install python."
 fi
 run_logged "Upgrade pip" .venv/bin/python -m pip install --upgrade pip || true
 run_logged "Memasang dependency Python, bisa lama di HP" \
   .venv/bin/python -m pip install -r requirements.txt \
   || die "pip install gagal, biasanya dependency build kurang. Cek akhir log di bawah lalu ulangi installer."
-step_done "Apigram dan dependency lain terpasang."
+step_done "terpasang"
 
 # --- tahap 4: folder config dan sesi, izin ketat ------------------------------
 step_begin 4 "Folder config dan sesi"
 mkdir -p "$HOME/.config/pr-social" sessions logs
 chmod 700 "$HOME/.config/pr-social" sessions 2>/dev/null || true
-chmod +x run.sh install.sh 2>/dev/null || true
-step_done "Izin ketat, sesi lama tidak ditimpa."
+chmod +x run.sh 2>/dev/null || true
+step_done "izin ketat"
 
 # --- tahap 5: API key sekali, tersembunyi, izin 600 ---------------------------
 step_begin 5 "API key"
 KEY_FILE="$HOME/.config/pr-social/api_key"
 if [ ! -s "$KEY_FILE" ]; then
-  if [ -r /dev/tty ]; then
+  if has_tty; then
+    clear_line
     panel "API KEY PR.SOCIAL" "$C_MAGENTA" \
       "Tempel API key pr.social di prompt berikutnya." \
       "Ketikan tidak tampil di layar, tidak dicetak, tidak dilog." \
@@ -540,7 +531,7 @@ if [ ! -s "$KEY_FILE" ]; then
       printf '%s' "$API_KEY" > "$KEY_FILE"
       chmod 600 "$KEY_FILE" 2>/dev/null || true
       unset API_KEY
-      step_done "API key tersimpan izin 600."
+      step_done "tersimpan izin 600"
     else
       step_done "API key dilewati, isi nanti ke $KEY_FILE"
     fi
@@ -548,16 +539,20 @@ if [ ! -s "$KEY_FILE" ]; then
     step_done "Tidak ada terminal interaktif, isi API key nanti ke $KEY_FILE"
   fi
 else
-  step_done "API key sudah ada, tidak ditimpa."
+  step_done "sudah ada, tidak ditimpa"
+fi
+# Hanya membaca awalan, isi key tidak dicetak dan file tidak diubah.
+if [ -s "$KEY_FILE" ] && ! grep -q '^[[:space:]]*prsa_' "$KEY_FILE"; then
+  warn_panel "API key tersimpan tidak diawali prsa_. Hapus $KEY_FILE lalu jalankan installer lagi."
 fi
 
 # --- tahap 6: cek kesehatan -----------------------------------------------------
 step_begin 6 "Cek kesehatan"
 if run_logged "Selftest" .venv/bin/python pr_worker.py selftest; then
-  step_done "Selftest lolos."
+  step_done "selftest lolos"
 else
   warn_panel "Selftest belum lolos, lihat akhir log di bawah." log
-  step_done "Selftest belum lolos, install tetap dilanjutkan."
+  step_done "belum lolos, install lanjut" "!"
 fi
 
 # --- tahap 7: launcher sosial ---------------------------------------------------
@@ -597,43 +592,56 @@ if [ "$IS_TERMUX" != 1 ] && [ "$PATH_READY" = 0 ]; then
       TOUCHED=1
     fi
   done
+  case "${SHELL:-}" in
+    */bash) [ -f "$HOME/.bashrc" ] || printf '%s\n' "$PATH_LINE" > "$HOME/.bashrc" ;;
+  esac
   if [ "$TOUCHED" = 0 ]; then
-    printf '%s\n' "$PATH_LINE" > "$HOME/.profile"
+    printf '%s\n' "$PATH_LINE" >> "$HOME/.profile"
   fi
 fi
 if [ "$LAUNCHER_OK" = 1 ]; then
-  step_done "Launcher terpasang dan terverifikasi: $LAUNCHER"
+  step_done "perintah sosial siap"
 else
-  step_done "Launcher orang lain tidak ditimpa."
+  step_done "tidak ditimpa" "!"
 fi
 
 # --- tawarkan login dan run -----------------------------------------------------
-if [ -r /dev/tty ] && [ -s "$KEY_FILE" ]; then
-  panel "LOGIN IG FLEET" "$C_CYAN" \
-    "Opsional. Login akun Instagram fleet sekarang, atau lewati dan login nanti dari menu sosial pilihan 6." \
+# Sesudah titik ini install sudah beres: Ctrl+C hanya melewati login.
+skip_login() {
+  printf '\n'
+  closing_panel "$PATH_READY" "$LAUNCHER_OK"
+  exit 0
+}
+trap skip_login INT
+
+ask() { # pertanyaan, hasil di REPLY
+  printf '%s›%s %s ' "$C_MAGENTA" "$C_RESET" "$1" > /dev/tty
+  IFS= read -r REPLY < /dev/tty || REPLY=""
+}
+
+if has_tty && [ -s "$KEY_FILE" ] && ! compgen -G "sessions/*.json" >/dev/null; then
+  panel "LOGIN IG (opsional)" "$C_CYAN" \
+    "Bisa dilewati, nanti lewat menu sosial: 5 lalu 6." \
     "Password diminta tersembunyi, tidak disimpan, tidak dilog." > /dev/tty
-  printf '%sLogin akun Instagram fleet sekarang? [y/N] %s' "$C_LIME" "$C_RESET" > /dev/tty
-  IFS= read -r JAWAB < /dev/tty || JAWAB=""
-  case "$JAWAB" in
+  ask "Login sekarang? [y/N]"
+  case "$REPLY" in
     y|Y)
-      printf '%sUsername Instagram fleet: %s' "$C_LIME" "$C_RESET" > /dev/tty
-      IFS= read -r IG_USER < /dev/tty || IG_USER=""
-      if [ -n "${IG_USER:-}" ]; then
-        .venv/bin/python pr_worker.py add instagram "$IG_USER" > /dev/tty 2>&1 || true
-        if ! .venv/bin/python pr_worker.py login "$IG_USER" > /dev/tty 2>&1; then
+      ask "Username Instagram:"
+      IG_USER="$REPLY"
+      if [ -n "$IG_USER" ]; then
+        run_logged "Mengaitkan akun" .venv/bin/python pr_worker.py add instagram "$IG_USER" \
+          || warn_panel "Akun belum terkait ke key. Ulangi nanti lewat menu pilihan 5."
+        # < /dev/tty: kode verifikasi Instagram dibaca dari keyboard, bukan pipa curl.
+        if .venv/bin/python pr_worker.py login "$IG_USER" < /dev/tty > /dev/tty 2>&1; then
+          ask "Langsung jalankan worker? [y/N]"
+          case "$REPLY" in
+            y|Y) trap - INT; exec .venv/bin/python pr_worker.py run --batch 20 < /dev/tty ;;
+          esac
+        else
           panel "LOGIN BELUM BERES" "$C_YELLOW" \
-            "Install tetap beres, login IG aja yang belum." \
-            "Tunggu beberapa menit, lalu login dari menu sosial pilihan 6." > /dev/tty
-          closing_panel "$PATH_READY" "$LAUNCHER_OK"
-          exit 0
+            "Install tetap berhasil, hanya login IG yang belum." \
+            "Coba lagi nanti dari menu sosial pilihan 6." > /dev/tty
         fi
-        panel "JALANKAN WORKER" "$C_ORANGE" \
-          "Login beres. Langsung jalan run sekarang, atau lewati dan ketik sosial kapan pun." > /dev/tty
-        printf '%sLangsung jalan run sekarang? [y/N] %s' "$C_LIME" "$C_RESET" > /dev/tty
-        IFS= read -r JAWAB2 < /dev/tty || JAWAB2=""
-        case "$JAWAB2" in
-          y|Y) exec .venv/bin/python pr_worker.py run --batch 20 ;;
-        esac
       fi
       ;;
   esac

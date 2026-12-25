@@ -17,13 +17,13 @@ Eksekutor Instagram memakai fork instagrapi Reza dari GitHub, dipasang lewat `re
 Termux di HP, satu baris, semua dipasang otomatis:
 
 ```bash
-pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash; source ~/.bashrc
+pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash
 ```
 
 Linux, satu baris:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash; source ~/.bashrc
+curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash; export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Installer otomatis deteksi Termux atau Linux, pasang python, git, dan
@@ -37,16 +37,18 @@ Aman dijalankan ulang, sesi dan API key yang sudah ada tidak ditimpa, key
 dan password tidak pernah dicetak. Launcher `sosial` milik orang lain tidak
 ditimpa diam diam. Mode cek tanpa mengubah sistem: `bash install.sh --check`.
 
-Tampilan installer premium charcoal lime, border solid nyambung penuh,
+Tampilan installer premium multi aksen, border membulat nyambung penuh,
 banner Pr.social Project Premium Script dan Created by: Vector, responsive
 40 sampai 120 kolom. Langkah install tampil sebagai 7 tahapan bernomor
-dengan status dan progress bar, output perintah berat seperti `pkg`, `apt`,
+satu baris per tahap, output perintah berat seperti `pkg`, `apt`,
 `pip`, dan `git` diarahkan ke log `~/.cache/pr-worker/install.log`, layar
 hanya menampilkan ringkasan tahapnya. Bila tahap gagal, panel gagal
 menampilkan sebab dan akhir log. Prompt API key dan login IG fleet tampil
 dalam panel, ketikan tetap tersembunyi. `NO_COLOR=1` mematikan warna,
 output ke file atau pipe tetap terbaca bersih. Contoh tampilan tanpa
 mengubah sistem: `bash install.sh --simulate`.
+
+Butuh Python 3.11 atau lebih baru.
 
 ## Pakai, tinggal ketik sosial
 
@@ -62,7 +64,7 @@ menambah `~/.local/bin` ke shell profile.
 Menu interaktif kebuka, ketik nomor lalu Enter:
 
 1. Jalankan worker
-2. Cek status dan saldo key
+2. Cek status API dan key
 3. Lihat service aktif
 4. Lihat akun fleet
 5. Tambah akun IG fleet
