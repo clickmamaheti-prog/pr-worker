@@ -393,7 +393,7 @@ closing_panel() { # path_ready launcher_ok
       "Log install: $LOG_FILE"
   else
     panel "INSTALL BERES" "$C_LIME" \
-      "Buka terminal baru dulu, lalu ketik: sosial" \
+      "Jalanin: source ~/.bashrc lalu ketik: sosial" \
       "PATH sudah ditambah ke shell profile." \
       "Menu interaktif kebuka, pilih nomor lalu Enter." \
       "Log install: $LOG_FILE"

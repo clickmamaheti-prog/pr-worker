@@ -17,13 +17,13 @@ Eksekutor Instagram memakai fork instagrapi Reza dari GitHub, dipasang lewat `re
 Termux di HP, satu baris, semua dipasang otomatis:
 
 ```bash
-pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash
+pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash; source ~/.bashrc
 ```
 
 Linux, satu baris:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/clickmamaheti-prog/pr-worker/main/install.sh | bash; source ~/.bashrc
 ```
 
 Installer otomatis deteksi Termux atau Linux, pasang python, git, dan
