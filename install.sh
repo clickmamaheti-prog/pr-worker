@@ -224,39 +224,13 @@ CURRENT_LABEL=""
 step_begin() { # nomor label
   CURRENT_STEP="$1"
   CURRENT_LABEL="$2"
-  ui_top "TAHAP $1/$TOTAL_STEPS" "$C_LIME"
-  local wrapped
-  while IFS= read -r wrapped; do
-    ui_row "$wrapped" "$C_FG"
-  done <<EOF
-$(wrap_text "[$1] $2 · JALAN" "$UI_INNER")
-EOF
-  # Baris progress: bar dan persen, tanpa bungkus.
-  local bar pad plain_len
-  bar="$(progress_bar $(($1 - 1)) "$TOTAL_STEPS")"
-  plain_len=$(( $(vlen "$(progress_bar $(($1 - 1)) "$TOTAL_STEPS" | sed 's/\x1b\[[0-9;]*m//g')") ))
-  pad=$((UI_INNER - plain_len))
-  [ "$pad" -lt 0 ] && pad=0
-  printf '%s┃%s %s%s%s %s┃%s\n' "$C_BG$C_LIME" "$C_FG" "$bar" \
-    "$(repeat_char ' ' "$pad")" "$C_BG" "$C_LIME" "$C_RESET"
-  ui_bottom "$C_LIME"
+  printf '%s[%s/%s]%s %s...
+' "$C_LIME" "$1" "$TOTAL_STEPS" "$C_RESET" "$2"
 }
 
 step_done() { # catatan opsional
-  local note="${1:-}"
-  local prefix="✔ Tahap $CURRENT_STEP/$TOTAL_STEPS beres · "
-  local bar_w=$((UI_W - $(vlen "$prefix") - 5))
-  printf '%s✔%s Tahap %s/%s beres · %s%s\n' \
-    "$C_LIME" "$C_RESET" "$CURRENT_STEP" "$TOTAL_STEPS" \
-    "$(progress_bar "$CURRENT_STEP" "$TOTAL_STEPS" "$bar_w")" "$C_RESET"
-  if [ -n "$note" ]; then
-    local wrapped
-    while IFS= read -r wrapped; do
-      printf '%s  %s%s\n' "$C_DIM" "$wrapped" "$C_RESET"
-    done <<EOF
-$(wrap_text "$note" $((UI_W - 2)))
-EOF
-  fi
+  printf '%s✔%s %s
+' "$C_LIME" "$C_RESET" "${1:-beres}"
 }
 
 log_tail_lines() { # jumlah baris
