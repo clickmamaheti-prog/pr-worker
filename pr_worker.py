@@ -43,19 +43,35 @@ SESSION_DIR = Path(os.environ.get("PR_SESSION_DIR", ROOT / "sessions"))
 LOG_FILE = Path(os.environ.get("PR_LOG_FILE", ROOT / "logs" / "pr-worker.jsonl"))
 INSTAGRAPI_PATH = Path(os.environ["INSTAGRAPI_PATH"]) if os.environ.get("INSTAGRAPI_PATH") else None
 
-GREEN = "\033[92m"
-LIME = "\033[38;5;154m"
-YELLOW = "\033[93m"
-RED = "\033[91m"
-CYAN = "\033[96m"
-MAGENTA = "\033[38;5;213m"
-ORANGE = "\033[38;5;215m"
-BLUE = "\033[38;5;75m"
-DIM = "\033[2m"
+def _rgb(hex_code: str) -> str:
+    """Warna teks True Color 24-bit. Latar terminal tidak pernah diubah."""
+    r, g, b = (int(hex_code[i:i + 2], 16) for i in (0, 2, 4))
+    return f"\033[38;2;{r};{g};{b}m"
+
+
+BORDER_MAIN = _rgb("3B82F6")    # electric blue: panel utama
+BORDER_STATUS = _rgb("22D3EE")  # cyan: panel status dan data
+BORDER_SUMMARY = _rgb("10B981") # emerald: ringkasan akhir
+BORDER_NOTICE = _rgb("64748B")  # slate blue: notifikasi
+DIVIDER = _rgb("475569")        # muted blue: pemisah
+TITLE = _rgb("C084FC")          # purple: judul utama
+PROJECT = _rgb("F8FAFC")        # soft white: project dan judul panel
+CREDIT = _rgb("FBBF24")         # soft gold: developer dan versi
+NUMBER = _rgb("38BDF8")         # bright cyan: nomor menu
+MENU_TEXT = _rgb("CBD5E1")      # light slate: nama menu
+LABEL = _rgb("A78BFA")          # lavender: label
+VALUE = _rgb("F1F5F9")          # bright white: nilai
+OK = _rgb("4ADE80")             # online / sukses
+ERR = _rgb("F87171")            # offline / error
+SECRET = _rgb("FBBF24")         # amber: key tersensor
+WARN = _rgb("FB923C")           # orange: peringatan
+PROMPT = _rgb("F472B6")         # pink: prompt input
+HINT = _rgb("94A3B8")           # slate: petunjuk
 BOLD = "\033[1m"
 RESET = "\033[0m"
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 IN_MENU = False  # di dalam menu banner tidak diulang
+MAX_WIDTH = 100  # satu batas lebar untuk semua panel
 
 
 def c(text: str, color: str) -> str:
@@ -77,13 +93,98 @@ def _vlen(text: str) -> int:
     return len(_ANSI_RE.sub("", text))
 
 
+Cell = Tuple[str, str]  # (karakter, escape aktif)
+
+
+def _cells(text: str) -> List[Cell]:
+    cells: List[Cell] = []
+    style = ""
+    for part in re.split(f"({_ANSI_RE.pattern})", text):
+        if _ANSI_RE.fullmatch(part):
+            style = "" if part == RESET else style + part
+        else:
+            cells.extend((char, style) for char in part)
+    return cells
+
+
+def _join(cells: List[Cell], base: str = "") -> str:
+    """Rangkai lagi, tiap potongan warna ditutup RESET sendiri."""
+    out: List[str] = []
+    run, current = "", ""
+    for char, style in cells + [("", "\0")]:
+        style = style or base
+        if style != current:
+            if run:
+                out.append(f"{current}{run}{RESET}" if current else run)
+            run, current = "", style
+        run += char
+    return "".join(out)
+
+
+def _base(text: str, color: str) -> str:
+    """Warnai hanya bagian yang belum punya warna."""
+    return _join(_cells(text), color) if USE_COLOR else text
+
+
+def _wrap_ansi(text: str, width: int) -> List[str]:
+    """Bungkus per kata menurut lebar terlihat, spasi antar kolom dipertahankan."""
+    width = max(8, width)
+    cells = _cells(text)
+    lines: List[str] = []
+    while len(cells) > width:
+        plain = "".join(char for char, _ in cells)
+        cut = plain.rfind(" ", 0, width + 1)
+        # Token lebih panjang dari baris (URL): isi penuh, jangan buang karakter.
+        if cut <= 0 or len(plain[cut + 1:].split(" ", 1)[0]) > width:
+            cut = width
+        end = cut
+        while end and cells[end - 1][0] == " ":
+            end -= 1
+        lines.append(_join(cells[:end]))
+        cells = cells[cut:]
+        while cells and cells[0][0] == " ":
+            cells = cells[1:]
+    if cells or not lines:
+        lines.append(_join(cells))
+    return lines
+
+
 def _trunc(text: str, width: int) -> str:
-    plain = _ANSI_RE.sub("", text)
-    if len(plain) <= width:
+    cells = _cells(text)
+    if len(cells) <= width:
         return text
     if width <= 1:
-        return plain[:width]
-    return plain[: width - 1] + "…"
+        return _join(cells[:width])
+    return _join(cells[: width - 1] + [("…", cells[width - 2][1])])
+
+
+_STATE_COLORS = {
+    OK: {"true", "ok", "passed", "active", "online", "success", "confirmed"},
+    ERR: {"false", "failed", "banned", "error", "offline", "rejected"},
+    WARN: {"pending", "unlinked", "on_check", "checking", "waiting", "none", "-"},
+}
+
+
+def _state(value: Any) -> str:
+    """Warna mengikuti isi status; yang tidak dikenal tetap netral."""
+    word = str(value).strip().lower()
+    color = next((col for col, words in _STATE_COLORS.items() if word in words), VALUE)
+    return c(str(value), color)
+
+
+def _field(label: str, value: str, color: str = VALUE) -> str:
+    return f"{c(label, LABEL)} {c(value, color)}"
+
+
+def _strip(text: str, width: int, rule: str, color: str, char: str = "━",
+           paint: Optional[Callable[[str, str], str]] = None) -> str:
+    """Garis judul di tengah, tanpa mewarnai latar terminal."""
+    paint = paint or c
+    text = _trunc(text, width - 4)
+    free = width - len(text) - 2
+    left = free // 2
+    return (paint(char * left, rule) + " " + paint(text, color) + " "
+            + paint(char * (free - left), rule))
 
 
 def _fmt_dur(seconds: float) -> str:
@@ -100,10 +201,14 @@ class TermUI:
     """
 
     def __init__(self, width: Optional[int] = None):
-        cols = width or shutil.get_terminal_size((100, 40)).columns
-        self.width = max(24, min(cols, 118))
+        self._fixed = width
         self.tty = USE_COLOR
         self._live = False
+
+    @property
+    def width(self) -> int:
+        cols = self._fixed or shutil.get_terminal_size((80, 24)).columns
+        return max(24, min(cols, MAX_WIDTH))
 
     @property
     def narrow(self) -> bool:
@@ -114,113 +219,84 @@ class TermUI:
         return self.width - 4
 
     # -- primitif panel -----------------------------------------------------
-    def _wrap(self, text: str, width: int) -> List[str]:
-        """Bungkus teks sadar ANSI, tidak ada baris melebihi width."""
-        if width < 8:
-            width = 8
-        # Pecah jadi token kata, kode ANSI menempel tanpa lebar.
-        tokens = re.split(r"(\s+)", text)
-        lines: List[str] = []
-        cur = ""
-        for tok in tokens:
-            if not tok:
-                continue
-            if tok.isspace():
-                if cur and _vlen(cur) < width:
-                    cur += " "
-                continue
-            while _vlen(tok) > width:
-                room = width - _vlen(cur)
-                if room <= 4:
-                    lines.append(cur.rstrip())
-                    cur = ""
-                    room = width
-                # Potong token panjang (URL) aman dengan elipsis di ujung baris.
-                plain = _ANSI_RE.sub("", tok)
-                cut = max(4, room)
-                lines.append((cur + plain[:cut]).rstrip())
-                tok = plain[cut:]
-                cur = ""
-            if _vlen(cur) + _vlen(tok) > width:
-                lines.append(cur.rstrip())
-                cur = tok
-            else:
-                cur += tok
-        if cur.strip() or not lines:
-            lines.append(cur.rstrip())
-        return lines
-
-    def _rows(self, text: str) -> List[str]:
+    def _rows(self, text: str, accent: str = BORDER_STATUS) -> List[str]:
         out = []
         lead = min(len(text) - len(text.lstrip(" ")), self.inner // 2)
-        for line in self._wrap(text.lstrip(" "), self.inner - lead):
+        for line in _wrap_ansi(_base(text.lstrip(" "), VALUE), self.inner - lead):
             line = " " * lead + line
             pad = self.inner - _vlen(line)
-            out.append(f"{c('│', DIM)} {line}{' ' * max(0, pad)} {c('│', DIM)}")
+            edge = c("│", accent)
+            out.append(f"{edge} {line}{' ' * max(0, pad)} {edge}")
         return out
 
     def _row(self, text: str = "") -> str:
         return self._rows(text)[0]
 
-    def _expand(self, rows: List[Any]) -> List[str]:
+    def _expand(self, rows: List[Any], accent: str = BORDER_STATUS) -> List[str]:
         """Baris biasa dibungkus, tuple (label, nilai) bertumpuk di sempit."""
         out: List[str] = []
         for row in rows:
             if isinstance(row, tuple) and len(row) == 2:
-                label, value = str(row[0]), str(row[1])
+                label, value = str(row[0]), _base(str(row[1]), VALUE)
                 if self.narrow:
-                    out.extend(self._rows(c(label, DIM)))
-                    for line in self._wrap(value, self.inner - 2):
-                        out.extend(self._rows("› " + line))
+                    out.extend(self._rows(c(label, LABEL), accent))
+                    for index, line in enumerate(_wrap_ansi(value, self.inner - 2)):
+                        mark = c("› ", HINT) if index == 0 else "  "
+                        out.extend(self._rows(mark + line, accent))
                 else:
-                    out.extend(self._rows(f"{label:<10}: {value}"))
+                    text = f"{c(f'{label:<10}', LABEL)}{c(':', DIVIDER)} {value}"
+                    out.extend(self._rows(text, accent))
             else:
-                out.extend(self._rows(str(row)))
+                out.extend(self._rows(str(row), accent))
         return out
 
     def _top(self, title: str, accent: str) -> str:
-        label = f"─ {_trunc(title, self.width - 6)} " if title else "─"
-        return c("╭" + label + "─" * max(0, self.width - 2 - _vlen(label)) + "╮", accent)
+        if not title:
+            return c("╭" + "─" * (self.width - 2) + "╮", accent)
+        title = _trunc(title, self.width - 6)
+        fill = max(0, self.width - 5 - _vlen(title))
+        return c("╭─ ", accent) + c(title, PROJECT + BOLD) + c(" " + "─" * fill + "╮", accent)
 
-    def _bottom(self, accent: str = DIM) -> str:
+    def _bottom(self, accent: str) -> str:
         return c("╰" + "─" * (self.width - 2) + "╯", accent)
 
-    def panel(self, title: str, rows: List[Any], accent: str = LIME) -> None:
+    def panel(self, title: str, rows: List[Any], accent: str = BORDER_STATUS) -> None:
         self._end_live()
         print(self._top(title, accent))
-        for row in self._expand(rows):
+        for row in self._expand(rows, accent):
             print(row)
         print(self._bottom(accent))
 
     def header(self, title: str, subtitle: str, right: str) -> None:
         self._end_live()
-        print(c("╭" + "─" * (self.width - 2) + "╮", MAGENTA))
-        for text, color in ((f"◆ {title}", MAGENTA + BOLD), (subtitle, CYAN),
-                            (f"Created by: Vector · {right}", ORANGE)):
-            for line in self._wrap(text, self.inner):
+        print(_strip(f"◆ {title} ◆", self.width, PROMPT, TITLE + BOLD))
+        print(c("╭" + "─" * (self.width - 2) + "╮", BORDER_MAIN))
+        edge = c("│", BORDER_MAIN)
+        for text, color in ((subtitle, VALUE), (f"Created by: Vector · {right}", CREDIT)):
+            for line in _wrap_ansi(c(text, color), self.inner):
                 pad = " " * max(0, self.inner - _vlen(line))
-                print(f"{c('│', MAGENTA)} {c(line, color)}{pad} {c('│', MAGENTA)}")
-        print(c("╰" + "─" * (self.width - 2) + "╯", MAGENTA))
+                print(f"{edge} {line}{pad} {edge}")
+        print(self._bottom(BORDER_MAIN))
 
-    def panel_open(self, title: str, rows: List[Any], accent: str = LIME) -> None:
+    def panel_open(self, title: str, rows: List[Any], accent: str = BORDER_STATUS) -> None:
         self._end_live()
         print(self._top(title, accent))
-        for row in self._expand(rows):
+        for row in self._expand(rows, accent):
             print(row)
 
     def panel_close(self) -> None:
         self._end_live()
-        print(self._bottom())
+        print(self._bottom(BORDER_STATUS))
 
-    def note(self, text: str, color: str = YELLOW) -> None:
-        self.panel("", [c(text, color)], accent=color)
+    def note(self, text: str, color: str = WARN) -> None:
+        self.panel("NOTIFIKASI", [c(text, color)], accent=BORDER_NOTICE)
 
     # -- progress -----------------------------------------------------------
     def bar(self, done: float, total: float, width: int = 24) -> str:
         width = max(6, width)
         frac = 0.0 if total <= 0 else max(0.0, min(1.0, done / total))
         filled = int(round(frac * width))
-        return c("█" * filled, LIME) + c("░" * (width - filled), DIM)
+        return c("█" * filled, OK) + c("░" * (width - filled), DIVIDER)
 
     def progress_line(self, label: str, done: float, total: float,
                       started: float, extra: str = "") -> str:
@@ -233,21 +309,17 @@ class TermUI:
             suffix = f" {count} {pct}"
             if extra:
                 suffix += f" {extra}"
+            label = _trunc(label, max(5, self.inner - 7 - len(suffix)))
             bar_w = max(6, self.inner - len(label) - 1 - len(suffix))
-            return f"{label} {self.bar(done, total, bar_w)}{suffix}"
-        if self.width < 90:
-            suffix = f"  {count}  {pct}  ETA {_fmt_dur(eta)}"
+            return f"{c(label, LABEL)} {self.bar(done, total, bar_w)}{c(suffix, VALUE)}"
+        else:
+            spent = f"  elapsed {_fmt_dur(elapsed)}" if self.width >= 72 else ""
+            suffix = f"  {count}  {pct}{spent}  ETA {_fmt_dur(eta)}"
             if extra:
                 suffix += f"  {extra}"
-            bar_w = max(8, self.inner - 8 - len(suffix))
-            return f"{label:<7} {self.bar(done, total, bar_w)}{suffix}"
-        suffix = (f"  {count:>7}  {pct:>4}   elapsed {_fmt_dur(elapsed)}"
-                  f"   ETA {_fmt_dur(eta)}")
-        if extra:
-            suffix += f"   {extra}"
-        bar_w = max(10, min(24, self.inner - 8 - len(suffix)))
-        return f"{label:<7} {self.bar(done, total, bar_w)}{suffix}"
-
+            label = _trunc(label, max(7, self.inner - 9 - len(suffix)))
+            bar_w = max(8, self.inner - max(7, len(label)) - 1 - len(suffix))
+            return f"{c(f'{label:<7}', LABEL)} {self.bar(done, total, bar_w)}{c(suffix, VALUE)}"
     def live(self, text: str) -> None:
         """Update satu baris di tempat bila TTY, baris biasa bila bukan."""
         text = _trunc(text, self.inner)
@@ -284,7 +356,7 @@ class TermUI:
                 time.sleep(min(0.25, remain))
             else:
                 if time.time() - last_print >= 10:
-                    print(self._row(f"{label} sisa {remain:.0f} detik"))
+                    print(self._row(_field(label, f"sisa {remain:.0f} detik")))
                     last_print = time.time()
                 time.sleep(min(1.0, remain))
         if self.tty:
@@ -493,23 +565,22 @@ class Stats:
     def panel_rows(self) -> List[Any]:
         mins = max(0.0, (time.time() - self.started) / 60)
         items = [
-            ("siklus", str(self.cycles)), ("order", str(self.taken)),
-            ("eksekusi", str(self.executed)), ("report", str(self.reported)),
-            ("on check", str(self.on_check)), ("gagal", str(self.failed)),
-            ("dilepas", str(self.ignored)),
-            ("masuk", c(money(self.earned), GREEN)),
-            ("durasi", f"{mins:.1f} menit"),
+            ("siklus", str(self.cycles), VALUE), ("order", str(self.taken), VALUE),
+            ("eksekusi", str(self.executed), VALUE), ("report", str(self.reported), VALUE),
+            ("on check", str(self.on_check), WARN if self.on_check else VALUE),
+            ("gagal", str(self.failed), ERR if self.failed else VALUE),
+            ("dilepas", str(self.ignored), VALUE),
+            ("masuk", money(self.earned), OK),
+            ("durasi", f"{mins:.1f} menit", VALUE),
         ]
+        items = [_field(*item) for item in items]
         if UI.narrow:
-            return ["   ".join(f"{k} {v}" for k, v in items[i:i + 2])
+            return ["   ".join(items[i:i + 2])
                     for i in range(0, len(items), 2)]
         if UI.width < 90:
-            return ["   ".join(f"{k} {v}" for k, v in items[i:i + 3])
+            return ["   ".join(items[i:i + 3])
                     for i in range(0, len(items), 3)]
-        return [
-            "   ".join(f"{k} {v}" for k, v in items[:5]),
-            "   ".join(f"{k} {v}" for k, v in items[5:]),
-        ]
+        return ["   ".join(items[:5]), "   ".join(items[5:])]
 
     def line(self) -> str:
         mins = max(0.0, (time.time() - self.started) / 60)
@@ -585,7 +656,7 @@ class InstagramExecutor:
             if not ok:
                 raise RuntimeError("Login sessionid ditolak Instagram")
         else:
-            password = getpass.getpass(f"Password Instagram @{username}, tidak disimpan: ")
+            password = getpass.getpass(c(f"Password Instagram @{username}, tidak disimpan: ", PROMPT))
             cl.login(username, password)
         path = self.session_path(username)
         cl.dump_settings(path)
@@ -673,20 +744,21 @@ class Runner:
         accounts = self.client.accounts(platform="instagram").get("accounts") or []
         ready = []
         rows: List[Any] = [
-            ("API", f"{c('● online', GREEN)}  versi {health.get('version')}  redis {health.get('redis')}"),
-            ("key", mask_key(self.client.api_key)),
+            ("API", f"{c('● online', OK) if health.get('ok') else c('● bermasalah', ERR)}"
+                    f"  versi {health.get('version')}  redis {health.get('redis')}"),
+            ("key", c(mask_key(self.client.api_key), SECRET)),
             ("batch", f"{self.batch} order   dry run {self.dry_run}   "
                       f"jeda {self.delay_min:.0f} sampai {self.delay_max:.0f} detik"),
         ]
         for acc in accounts:
             username = str(acc.get("username", ""))
             has = self.executor.has_session(username)
-            state = c("◆ sesi siap", GREEN) if has else c("◇ sesi belum ada", YELLOW)
-            rows.append(("fleet", f"@{username}   cek {acc.get('check_status')}   {state}"))
+            state = c("◆ sesi siap", OK) if has else c("◇ sesi belum ada", WARN)
+            rows.append(("fleet", f"@{username}   cek {_state(acc.get('check_status'))}   {state}"))
             if has:
                 ready.append(username)
         if not accounts:
-            rows.append(("fleet", c("belum ada akun kekait ke key", YELLOW)))
+            rows.append(("fleet", c("belum ada akun kekait ke key", WARN)))
         UI.panel("STATUS", rows)
         if not accounts:
             UI.note("Belum ada akun Instagram kekait ke key. Pakai perintah add dulu.")
@@ -721,7 +793,7 @@ class Runner:
                 if time.time() < self.cooldown_until.get(service_id, 0):
                     continue
                 worked = self.run_service(svc) or worked
-            UI.panel(f"STATISTIK SIKLUS {self.stats.cycles}", self.stats.panel_rows(), accent=CYAN)
+            UI.panel(f"STATISTIK SIKLUS {self.stats.cycles}", self.stats.panel_rows(), accent=BORDER_STATUS)
             log_event("cycle", **self.stats.__dict__)
             if self.max_cycles and self.stats.cycles >= self.max_cycles:
                 break
@@ -735,7 +807,8 @@ class Runner:
         name = svc.get("name") or f"service {service_id}"
         reward = money(svc.get("reward"))
         UI.panel("SERVICE AKTIF", [
-            f"{c('◆', LIME)} {c(str(name), BOLD)}   bayaran acuan {reward}   terbuka {svc.get('available')}",
+            f"{c('◆', NUMBER)} {c(str(name), PROJECT + BOLD)}   "
+            f"{_field('bayaran acuan', reward)}   {_field('terbuka', str(svc.get('available')))}",
         ])
         try:
             payload = self.client.get_orders(service_id, self.batch)
@@ -766,9 +839,10 @@ class Runner:
             account = str(order["account"])
             url = str(order["url"])
             order_reward = money(order.get("reward"))
-            UI.activity(f"{c('◐', CYAN)} #{order_id}  {action:<6}  @{account}  {order_reward}  {c(url, DIM)}")
+            UI.activity(f"{c('◐', NUMBER)} #{order_id}  {c(f'{action:<6}', LABEL)}  @{account}  "
+                        f"{order_reward}  {c(url, HINT)}")
             if self.dry_run:
-                UI.activity(f"  {c('◇ dry run, aksi tidak dijalankan dan order dilepas', DIM)}")
+                UI.activity(f"  {c('◇ dry run, aksi tidak dijalankan dan order dilepas', WARN)}")
                 self.safe_ignore(order_id, account)
                 done_count += 1
                 UI.live(UI.progress_line("Batch", done_count, len(orders), batch_started))
@@ -778,11 +852,11 @@ class Runner:
                 done = self.executor.execute(account, action, url)
                 self.stats.executed += 1
                 reports.append({"order_id": order_id, "account": account})
-                UI.activity(f"  {c('✔ beres', GREEN)} {done}   {time.time() - order_started:.1f} detik")
+                UI.activity(f"  {c('✓ beres', OK + BOLD)} {done}   {time.time() - order_started:.1f} detik")
                 log_event("executed", order_id=order_id, account=account, action=action, url=url)
             except Exception as exc:
                 self.stats.failed += 1
-                UI.activity(f"  {c('✖ gagal', RED)} {exc}")
+                UI.activity(f"  {c('✗ gagal', ERR + BOLD)} {c(str(exc), ERR)}")
                 log_event("execute_failed", order_id=order_id, account=account, error=str(exc))
                 self.safe_ignore(order_id, account)
             done_count += 1
@@ -799,13 +873,13 @@ class Runner:
             self.client.ignore(order_id, account)
             self.stats.ignored += 1
         except PrApiError as exc:
-            UI.activity(f"  {c('lepas order gagal ' + exc.code, YELLOW)}")
+            UI.activity(f"  {c('lepas order gagal ' + exc.code, WARN)}")
 
     def send_reports(self, reports: List[Dict[str, Any]]) -> None:
         try:
             payload = self.client.report(reports)
         except PrApiError as exc:
-            UI.note(f"Report gagal {exc.code}", color=RED)
+            UI.note(f"Report gagal {exc.code}", color=ERR)
             log_event("report_failed", code=exc.code, count=len(reports))
             return
         settled = int(payload.get("settled") or 0)
@@ -815,11 +889,11 @@ class Runner:
                 self.stats.earned += float(item.get("reward") or 0)
                 if item.get("status") == "on_check":
                     self.stats.on_check += 1
-                    UI.activity(f"{c('◐', YELLOW)} report #{item.get('order_id')}  on check, dibayar sesudah aksi terlihat")
+                    UI.activity(c(f"◐ report #{item.get('order_id')}  on check, dibayar sesudah aksi terlihat", WARN))
                 else:
-                    UI.activity(f"{c('✔', GREEN)} report #{item.get('order_id')}  dibayar {c(money(item.get('reward')), GREEN)}")
+                    UI.activity(f"{c('✓', OK)} report #{item.get('order_id')}  dibayar {c(money(item.get('reward')), OK + BOLD)}")
             else:
-                UI.activity(f"{c('✖', RED)} report #{item.get('order_id')}  error {item.get('error')}")
+                UI.activity(f"{c('✗', ERR)} report #{item.get('order_id')}  {c('error ' + str(item.get('error')), ERR)}")
         log_event("reported", settled=settled, count=len(reports))
 
 
@@ -830,9 +904,9 @@ def cmd_health(args: argparse.Namespace) -> int:
     health = client.health()
     key = load_api_key(required=False)
     rows: List[Any] = [
-        ("API", f"{c('● online', GREEN) if health.get('ok') else c('● bermasalah', RED)}"
+        ("API", f"{c('● online', OK + BOLD) if health.get('ok') else c('● bermasalah', ERR + BOLD)}"
                 f"  versi {health.get('version')}  redis {health.get('redis')}"),
-        ("key lokal", mask_key(key)),
+        ("key lokal", c(mask_key(key), SECRET if key else WARN)),
     ]
     UI.panel("HEALTH", rows)
     if key:
@@ -840,8 +914,8 @@ def cmd_health(args: argparse.Namespace) -> int:
         srows = []
         for svc in sorted(services, key=lambda s: float(s.get("reward") or 0), reverse=True):
             srows.append(
-                f"{c('◆', LIME)} {svc.get('name')}   {svc.get('platform')} {svc.get('action')}   "
-                f"{money(svc.get('reward'))}   terbuka {svc.get('available')}"
+                f"{c('◆', NUMBER)} {svc.get('name')}   {c(str(svc.get('platform')) + ' ' + str(svc.get('action')), HINT)}   "
+                f"{c(money(svc.get('reward')), OK)}   {_field('terbuka', str(svc.get('available')))}"
             )
         UI.panel(f"SERVICE AKTIF · {len(services)}", srows or ["tidak ada service terbuka"])
     return 0
@@ -857,9 +931,9 @@ def cmd_services(args: argparse.Namespace) -> int:
     rows = []
     for svc in sorted(services, key=lambda s: float(s.get("reward") or 0), reverse=True):
         rows.append(
-            f"{c('◆', LIME)} #{svc.get('service_id')}  {svc.get('name')}   "
-            f"{svc.get('platform')} {svc.get('action')}   {money(svc.get('reward'))}   "
-            f"terbuka {svc.get('available')}"
+            f"{c('◆', NUMBER)} #{svc.get('service_id')}  {svc.get('name')}   "
+            f"{c(str(svc.get('platform')) + ' ' + str(svc.get('action')), HINT)}   "
+            f"{c(money(svc.get('reward')), OK)}   {_field('terbuka', str(svc.get('available')))}"
         )
     UI.panel(f"SERVICE · {len(services)}", rows or ["tidak ada service terbuka"])
     return 0
@@ -919,18 +993,18 @@ def cmd_login(args: argparse.Namespace) -> int:
     executor = InstagramExecutor(proxy=args.proxy)
     sessionid = ""
     if args.sessionid:
-        sessionid = getpass.getpass("Sessionid Instagram, tidak dicetak: ")
+        sessionid = getpass.getpass(c("Sessionid Instagram, tidak dicetak: ", PROMPT))
     try:
         executor.login(args.username, sessionid=sessionid)
     except Exception as exc:  # KeyboardInterrupt sengaja tidak ditangkap
         kind = type(exc).__name__
         log_event("login_failed", account=normalize_username(args.username), error=kind)
         UI.panel("LOGIN BELUM BERHASIL", [
-            login_hint(kind),
-            f"Kode: {kind}",
-        ], accent=YELLOW)
+            c(login_hint(kind), WARN),
+            _field("Kode:", kind, ERR),
+        ], accent=BORDER_NOTICE)
         return 1
-    print(c(f"Sesi @{normalize_username(args.username)} tersimpan rapi.", GREEN))
+    print(c(f"Sesi @{normalize_username(args.username)} tersimpan rapi.", OK))
     return 0
 
 
@@ -948,7 +1022,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
     stats = runner.run()
-    UI.panel("RINGKASAN AKHIR", stats.panel_rows(), accent=LIME)
+    UI.panel("RINGKASAN AKHIR", stats.panel_rows(), accent=BORDER_SUMMARY)
     return 0
 
 
@@ -971,7 +1045,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     client = PrClient(load_api_key(required=False))
     health = client.health()
     checks.append(bool(health.get("ok")))
-    checks.append(_vlen(c("abc", LIME)) == 3)
+    checks.append(_vlen(c("abc", TITLE)) == 3)
     checks.append(_trunc("abcdef", 4) == "abc…")
     checks.append("█" in _ANSI_RE.sub("", UI.bar(1, 2)))
     for w in (40, 48, 60, 80, 120):
@@ -981,17 +1055,17 @@ def cmd_selftest(args: argparse.Namespace) -> int:
         checks.append(all(_vlen(r) <= w for r in rows))
     for w in (32, 40, 48, 60, 80, 120):
         menu_lines = render_menu(width=w, key_label="****1234")
-        checks.append(all(_vlen(r) <= w for r in menu_lines) and len(menu_lines) < 22)
+        checks.append(all(_vlen(r) <= w for r in menu_lines) and len(menu_lines) <= 28)
     checks.append(sanitize_output("key prsa_abcdef1234 bocor") == "key ****1234 bocor")
     checks.append("****" in sanitize_output('{"api_token": "rahasia"}'))
     banner()
     ig = str(INSTAGRAPI_PATH) if INSTAGRAPI_PATH else "paket pip dari requirements.txt"
     UI.panel("SELFTEST", [
-        ("cek lokal", f"{sum(checks)}/{len(checks)} lolos"),
+        ("cek lokal", c(f"{sum(checks)}/{len(checks)} lolos", OK if all(checks) else ERR)),
         ("API", f"ok {health.get('ok')}  versi {health.get('version')}  redis {health.get('redis')}"),
         ("instagrapi", ig),
         ("lebar", f"{UI.width} kolom"),
-    ], accent=GREEN if all(checks) else RED)
+    ], accent=BORDER_SUMMARY if all(checks) else ERR)
     return 0 if all(checks) else 1
 
 
@@ -1010,6 +1084,17 @@ MENU_OPTIONS = [
     "Tambah akun IG fleet",
     "Login IG fleet",
     "Lihat batas dan limit",
+    "Keluar",
+]
+# Label pendek hanya dipakai bila kolom sempit, urutan dan fungsinya sama.
+MENU_SHORT = [
+    "Jalankan worker",
+    "Status API/key",
+    "Service aktif",
+    "Akun fleet",
+    "Tambah akun IG",
+    "Login IG",
+    "Batas & limit",
     "Keluar",
 ]
 MENU_FOOTER = "Ketik nomor lalu Enter."
@@ -1046,92 +1131,125 @@ def _menu_key_label() -> str:
 
 def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
                 force_color: bool = False) -> List[str]:
-    """Gambar menu sebagai daftar baris, border selalu utuh.
+    """Dashboard menu: strip judul, info, kotak status, menu, strip versi.
 
-    Di bawah 36 kolom satu kolom label dibungkus, 36 sampai 71 satu kolom
-    box selebar terminal, 72 ke atas dua kolom box maksimal 80.
-    Teks dipotong atau dibungkus dan dipad sebelum kode warna ditempel.
+    Semua bagian selebar terminal (maksimal MAX_WIDTH). Menu dua kolom mulai
+    30 kolom. Hanya membaca data lokal, tidak memanggil API.
     """
     cols = width or shutil.get_terminal_size((80, 24)).columns
-    cols = max(20, cols)
-    box_w = min(80, cols) if cols >= 72 else cols
+    box_w = max(20, min(cols, MAX_WIDTH))
     inner = box_w - 4
     ascii_mode = os.environ.get("SOSIAL_ASCII") == "1"
     use_color = force_color or (sys.stdout.isatty() and os.environ.get("NO_COLOR") is None)
     if ascii_mode:
-        tl, tr, bl, br, hz, vt = "+", "+", "+", "+", "-", "|"
-        ml, mr = "+", "+"
+        tl, tr, bl, br, hz, vt, ml, mr = "+", "+", "+", "+", "-", "|", "+", "+"
+        heavy, mark = "=", "*"
     else:
-        tl, tr, bl, br, hz, vt = "╭", "╮", "╰", "╯", "─", "│"
-        ml, mr = "├", "┤"
+        tl, tr, bl, br, hz, vt, ml, mr = "╭", "╮", "╰", "╯", "─", "│", "├", "┤"
+        heavy, mark = "━", "◆"
 
     def paint(text: str, code: str) -> str:
-        return f"{code}{text}{RESET}" if use_color else text
+        return f"{code}{text}{RESET}" if use_color and code else text
 
-    def row(plain: str, code: str = "") -> str:
-        plain = _trunc(plain, inner)
-        padded = plain + " " * (inner - _vlen(plain))
-        body = paint(padded, code) if code else padded
-        return f"{paint(vt, DIM)} {body} {paint(vt, DIM)}"
+    def fit(text: str, size: int) -> str:
+        text = _trunc(text, size)
+        return text + " " * (size - _vlen(text))
 
-    def wrap_plain(text: str, width_: int) -> List[str]:
-        lines: List[str] = []
-        cur = ""
-        for word in text.split():
-            while len(word) > width_:
-                room = width_ - len(cur) - (1 if cur else 0)
-                if room <= 2:
-                    lines.append(cur)
-                    cur = ""
-                    room = width_
-                take = max(1, room)
-                cur = (cur + " " + word[:take]).strip()
-                word = word[take:]
-                lines.append(cur)
-                cur = ""
-            if cur and len(cur) + 1 + len(word) > width_:
-                lines.append(cur)
-                cur = word
-            else:
-                cur = (cur + " " + word).strip()
-        if cur or not lines:
-            lines.append(cur)
-        return lines
+    def row(text: str) -> str:
+        edge = paint(vt, BORDER_MAIN)
+        return f"{edge} {fit(text, inner)} {edge}"
+
+    def top() -> str:
+        return paint(tl + hz * (box_w - 2) + tr, BORDER_MAIN)
+
+    def bottom() -> str:
+        return paint(bl + hz * (box_w - 2) + br, BORDER_MAIN)
 
     def divider() -> str:
-        return paint(ml + hz * (box_w - 2) + mr, DIM)
+        return paint(ml, BORDER_MAIN) + paint(hz * (box_w - 2), DIVIDER) + paint(mr, BORDER_MAIN)
 
-    lines = [paint(tl + hz * (box_w - 2) + tr, MAGENTA)]
-    lines.append(row("◆ PR WORKER PREMIUM", MAGENTA + BOLD))
-    for phys in wrap_plain("Pr.social Project Premium Script", inner):
-        lines.append(row(phys, CYAN))
-    for phys in wrap_plain(f"Created by: Vector · v{VERSION}", inner):
-        lines.append(row(phys, ORANGE))
-    lines.append(row(f"Key: {key_label or _menu_key_label()}", YELLOW))
+    def wrap(text: str, size: int) -> List[str]:
+        lines_ = _wrap_ansi(text, size)
+        return lines_ if use_color else [_ANSI_RE.sub("", line) for line in lines_]
+
+    def info(label: str, value: str, color: str) -> Iterable[str]:
+        for index, phys in enumerate(wrap(paint(value, color), inner - 12)):
+            head = f"{paint(f'{label:<9}', LABEL)} {paint(':', DIVIDER)} " if not index else " " * 12
+            yield row(head + phys)
+
+    key = key_label or _menu_key_label()
+    key_color = {"tidak valid": ERR, "belum ada": WARN}.get(key, SECRET)
+
+    # strip judul dan panel info
+    lines = [_strip(f"{mark} PR WORKER PREMIUM {mark}", box_w, PROMPT, TITLE + BOLD, heavy, paint)]
+    lines.append(top())
+    lines.extend(info("Project", "Pr.social Project Premium Script", VALUE))
+    lines.extend(info("Developer", "Vector", CREDIT))
     lines.append(divider())
+    api = BASE_URL.split("://", 1)[-1]
+    if len(api) > inner - 12:
+        api = api.split("/", 1)[0]  # layar sempit: host saja
+    lines.extend(info("API", api, VALUE))
+    lines.extend(info("Key", key, key_color))
+    lines.append(bottom())
 
-    _mc=[CYAN,BLUE,MAGENTA,ORANGE,YELLOW,CYAN,LIME,RED]
-    items = [f"{paint(str(i), _mc[i-1]+BOLD)} {label}" for i, label in enumerate(MENU_OPTIONS, 1)]
-    if cols >= 72:
-        col_w = (inner - 2) // 2
-        for left, right in zip(items[:4], items[4:]):
-            left_t = _trunc(left, col_w)
-            right_t = _trunc(right, col_w)
-            plain = left_t + " " * (col_w - _vlen(left_t) + 2) + right_t
-            lines.append(row(plain))
+    # kotak status berjajar, dari file dan env lokal
+    sessions = len(list(SESSION_DIR.glob("*.json")))
+    key_state = {"tidak valid": ("SALAH", ERR), "belum ada": ("KOSONG", WARN)}.get(key, ("SIAP", OK))
+    proxy = ("ON", OK) if os.environ.get("IG_PROXY") else ("OFF", VALUE)
+    boxes = [("KEY",) + key_state,
+             ("SESI", f"{min(sessions, 99)} akun", OK if sessions else WARN),
+             ("PROXY",) + proxy]
+    if box_w >= 32:
+        base, extra = divmod(box_w - 2, 3)
+        parts: List[List[str]] = [[], [], []]
+        for index, (title, value, color) in enumerate(boxes):
+            size = base + (1 if index < extra else 0)
+            text = _trunc(value, size - 4)
+            left = (size - 4 - len(text)) // 2
+            edge = paint(vt, BORDER_STATUS)
+            parts[index] = [
+                paint(f"{tl}{hz} ", BORDER_STATUS) + paint(title, LABEL)
+                + paint(" " + hz * (size - 5 - len(title)) + tr, BORDER_STATUS),
+                f"{edge} {fit(' ' * left + paint(text, color + BOLD), size - 4)} {edge}",
+                paint(bl + hz * (size - 2) + br, BORDER_STATUS),
+            ]
+        lines.extend(" ".join(group) for group in zip(*parts))
     else:
-        for item in items:
-            for phys in wrap_plain(item, inner):
-                lines.append(row(phys))
+        lines.append(top())
+        for title, value, color in boxes:
+            lines.extend(info(title, value, color))
+        lines.append(bottom())
+
+    # menu
+    def cell(number: int, label: str, size: int) -> List[str]:
+        tag = paint(f"[{number}]", NUMBER + BOLD)
+        return [(f"{tag} " if not index else "    ") + phys
+                for index, phys in enumerate(wrap(paint(label, MENU_TEXT), size - 4))]
+
+    two = inner >= 26
+    col_w = (inner - 2) // 2 if two else inner
+    full = all(len(label) + 4 <= col_w for label in MENU_OPTIONS)
+    labels = MENU_OPTIONS if full else MENU_SHORT
+    cells = [cell(number, label, col_w) for number, label in enumerate(labels, 1)]
+    lines.append(top())
+    if two:
+        for left, right in zip(cells[:4], cells[4:]):
+            for index in range(max(len(left), len(right))):
+                a = left[index] if index < len(left) else ""
+                b = right[index] if index < len(right) else ""
+                lines.append(row(fit(a, col_w) + "  " + b))
+    else:
+        lines.extend(row(line) for item in cells for line in item)
 
     lines.append(divider())
     footer = MENU_FOOTER
-    if not any(SESSION_DIR.glob("*.json")):
+    if not sessions:
         footer = "Pertama kali? Pilih 5, lalu 6, lalu 1."
-    for phys in wrap_plain(footer, inner):
-        lines.append(row(phys, DIM))
-    lines.append(paint(bl + hz * (box_w - 2) + br, CYAN))
-    return [line for line in lines if line.strip()]
+    lines.extend(row(line) for line in wrap(paint(footer, HINT), inner))
+    lines.append(bottom())
+    lines.append(_strip(f"Version {VERSION}", box_w, DIVIDER, CREDIT, heavy, paint))
+    return lines
 
 
 def _pretty(value: Any, depth: int = 0) -> Iterable[str]:
@@ -1156,8 +1274,21 @@ def _pretty(value: Any, depth: int = 0) -> Iterable[str]:
         yield f"{pad}{value}"
 
 
-def _menu_panel(title: str, text: str, accent: str = LIME) -> None:
-    ui = TermUI(width=min(shutil.get_terminal_size((80, 24)).columns, 80))
+def _paint_pair(line: str) -> str:
+    """Warnai "label: nilai" hasil _pretty; status diwarnai menurut isinya."""
+    match = re.match(r"^(\s*(?:• )?)([^:{}\[\]]{1,32}):(?: (.*))?$", line)
+    if not match:
+        return line
+    lead, label, value = match.groups()
+    head = f"{lead}{c(label + ':', LABEL)}"
+    if value is None:
+        return head
+    stateful = any(word in label.lower() for word in ("status", "ok", "state", "error"))
+    return f"{head} {_state(value) if stateful else c(value, VALUE)}"
+
+
+def _menu_panel(title: str, text: str, accent: str = BORDER_STATUS,
+                tone: str = "") -> None:
     text = sanitize_output(text).strip()
     try:
         rows = list(_pretty(json.loads(text)))
@@ -1165,7 +1296,9 @@ def _menu_panel(title: str, text: str, accent: str = LIME) -> None:
         rows = [line for line in text.splitlines() if line.strip()]
     if len(rows) > 60:
         rows = rows[:60] + [f"... {len(rows) - 60} baris lagi, pakai perintah CLI"]
-    ui.panel(title, rows or ["tidak ada data"], accent=accent)
+    rows = rows or ["tidak ada data"]
+    rows = [c(row, tone) if tone else _paint_pair(row) for row in rows]
+    UI.panel(title, rows, accent=accent)
 
 
 def _menu_run_action(title: str, func: Callable[[], int], capture: bool = False) -> None:
@@ -1180,21 +1313,21 @@ def _menu_run_action(title: str, func: Callable[[], int], capture: bool = False)
             func()
     except PrApiError as exc:
         safe = {k: v for k, v in exc.payload.items() if k != "api_token"}
-        _menu_panel(title, "\n".join([f"Error API {exc.code}", *_pretty(safe)]), RED)
+        _menu_panel(title, "\n".join([f"Error API {exc.code}", *_pretty(safe)]), BORDER_NOTICE, ERR)
     except SystemExit as exc:
-        _menu_panel(title, str(exc) or "Berhenti.", YELLOW)
+        _menu_panel(title, str(exc) or "Berhenti.", BORDER_NOTICE, WARN)
     except KeyboardInterrupt:
-        _menu_panel(title, "Dihentikan.", YELLOW)
+        _menu_panel(title, "Dihentikan.", BORDER_NOTICE, WARN)
     except Exception as exc:  # pesan rapi, menu tetap hidup
-        _menu_panel(title, f"Gagal: {exc}", RED)
+        _menu_panel(title, f"Gagal: {exc}", BORDER_NOTICE, ERR)
     try:
-        input(c("Enter kembali ke menu...", DIM))
+        input(c("Enter kembali ke menu...", PROMPT))
     except (EOFError, KeyboardInterrupt):
         raise EOFError
 
 
 def _menu_ask(prompt: str) -> str:
-    return input(prompt).strip()
+    return input(c(prompt, PROMPT)).strip()
 
 
 def cmd_menu(args: argparse.Namespace) -> int:
@@ -1205,16 +1338,16 @@ def cmd_menu(args: argparse.Namespace) -> int:
         for line in render_menu():
             print(line)
         if message:
-            print(c(message, YELLOW))
+            print(c(message, WARN))
             message = ""
         try:
-            choice = input(c("› ", MAGENTA) + "Pilih [1-8]: ").strip().lower()
+            choice = input(c("› Options [1-8]: ", PROMPT)).strip().lower()
         except (EOFError, KeyboardInterrupt):
-            print("\nKeluar.")
+            print("\n" + c("Keluar.", HINT))
             return 0
         try:
             if choice in {"8", "q"}:
-                print("Keluar.")
+                print(c("Keluar.", HINT))
                 return 0
             elif choice == "1":
                 raw = _menu_ask("Batch order [20]: ")
@@ -1257,10 +1390,10 @@ def cmd_menu(args: argparse.Namespace) -> int:
             else:
                 message = "Pilihan tidak dikenal, ketik nomor 1 sampai 8."
         except EOFError:
-            print("\nKeluar.")
+            print("\n" + c("Keluar.", HINT))
             return 0
         except KeyboardInterrupt:
-            print("\nKeluar.")
+            print("\n" + c("Keluar.", HINT))
             return 0
         except ValueError:
             message = "Angka tidak valid, coba lagi."
@@ -1345,15 +1478,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         return int(args.func(args))
     except PrApiError as exc:
-        print(c(f"Error API {exc.code}", RED), file=sys.stderr)
+        print(c(f"Error API {exc.code}", ERR), file=sys.stderr)
         safe = {k: v for k, v in exc.payload.items() if k != "api_token"}
         print_json(safe)
         return 2
     except KeyboardInterrupt:
-        print("\nBerhenti.")
+        print("\n" + c("Berhenti.", WARN))
         return 130
     except (RuntimeError, ValueError, OSError) as exc:
-        print(c(f"Gagal: {exc}", RED), file=sys.stderr)
+        print(c(f"Gagal: {exc}", ERR), file=sys.stderr)
         return 1
 
 
