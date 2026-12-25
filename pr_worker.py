@@ -48,6 +48,9 @@ LIME = "\033[38;5;154m"
 YELLOW = "\033[93m"
 RED = "\033[91m"
 CYAN = "\033[96m"
+MAGENTA = "\033[38;5;213m"
+ORANGE = "\033[38;5;215m"
+BLUE = "\033[38;5;75m"
 DIM = "\033[2m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
@@ -1048,14 +1051,15 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
             lines.append(cur)
         return lines
 
-    lines = [paint(tl + hz * (box_w - 2) + tr, LIME)]
-    lines.append(row("PR WORKER PREMIUM", LIME + BOLD))
+    lines = [paint(tl + hz * (box_w - 2) + tr, MAGENTA)]
+    lines.append(row("PR WORKER PREMIUM", MAGENTA + BOLD))
     for phys in wrap_plain("Pr.social Project Premium Script", inner):
-        lines.append(row(phys, DIM))
-    lines.append(row("Created by: Vector", DIM))
-    lines.append(row(f"Key: {key_label or _menu_key_label()}  v{VERSION}", DIM))
+        lines.append(row(phys, CYAN))
+    lines.append(row("Created by: Vector", ORANGE))
+    lines.append(row(f"Key: {key_label or _menu_key_label()}  v{VERSION}", YELLOW))
 
-    items = [f"{i} {label}" for i, label in enumerate(MENU_OPTIONS, 1)]
+    _mc=[CYAN,BLUE,MAGENTA,ORANGE,YELLOW,CYAN,LIME,RED]
+    items = [f"{paint(str(i), _mc[i-1]+BOLD)} {label}" for i, label in enumerate(MENU_OPTIONS, 1)]
     if cols >= 72:
         col_w = (inner - 2) // 2
         for left, right in zip(items[:4], items[4:]):
@@ -1070,7 +1074,7 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
 
     for phys in wrap_plain(MENU_FOOTER, inner):
         lines.append(row(phys, DIM))
-    lines.append(paint(bl + hz * (box_w - 2) + br, DIM))
+    lines.append(paint(bl + hz * (box_w - 2) + br, CYAN))
     return [line for line in lines if line.strip()]
 
 

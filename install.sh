@@ -49,10 +49,14 @@ if [ "$USE_COLOR" = 1 ]; then
   C_DIM=$'\033[38;5;245m'
   C_RED=$'\033[38;5;203m'
   C_YELLOW=$'\033[38;5;221m'
+  C_CYAN=$'\033[38;5;81m'
+  C_MAGENTA=$'\033[38;5;213m'
+  C_BLUE=$'\033[38;5;75m'
+  C_ORANGE=$'\033[38;5;215m'
   C_BOLD=$'\033[1m'
   C_RESET=$'\033[0m'
 else
-  C_BG="" C_FG="" C_LIME="" C_DIM="" C_RED="" C_YELLOW="" C_BOLD="" C_RESET=""
+  C_BG="" C_FG="" C_LIME="" C_DIM="" C_RED="" C_YELLOW="" C_CYAN="" C_MAGENTA="" C_BLUE="" C_ORANGE="" C_BOLD="" C_RESET=""
 fi
 
 # Panjang terlihat dalam kolom, sadar UTF-8 walau locale POSIX.
@@ -184,7 +188,7 @@ EOF
 
 banner() {
   local fill=$((UI_W - 2))
-  printf '%s╔%s╗%s\n' "$C_BG$C_LIME" "$(repeat_char '═' "$fill")" "$C_RESET"
+  printf '%s╔%s╗%s\n' "$C_BG$C_MAGENTA" "$(repeat_char '═' "$fill")" "$C_RESET"
   local line pad
   for line in \
     "PR WORKER PREMIUM" \
@@ -194,14 +198,14 @@ banner() {
     pad=$((UI_INNER - $(vlen "$line")))
     [ "$pad" -lt 0 ] && pad=0
     if [ "$line" = "PR WORKER PREMIUM" ]; then
-      printf '%s║%s %s%s%s%s %s║%s\n' "$C_BG$C_LIME" "$C_LIME$C_BOLD" \
+      printf '%s║%s %s%s%s%s %s║%s\n' "$C_BG$C_MAGENTA" "$C_MAGENTA$C_BOLD" \
         "$line" "$(repeat_char ' ' "$pad")" "$C_RESET" "$C_BG" "$C_LIME" "$C_RESET"
     else
-      printf '%s║%s %s%s%s %s║%s\n' "$C_BG$C_LIME" "$C_DIM" \
+      printf '%s║%s %s%s%s %s║%s\n' "$C_BG$C_CYAN" "$C_FG" \
         "$line" "$(repeat_char ' ' "$pad")" "$C_BG" "$C_LIME" "$C_RESET"
     fi
   done
-  printf '%s╚%s╝%s\n' "$C_BG$C_LIME" "$(repeat_char '═' "$fill")" "$C_RESET"
+  printf '%s╚%s╝%s\n' "$C_BG$C_CYAN" "$(repeat_char '═' "$fill")" "$C_RESET"
 }
 
 progress_bar() { # selesai total [lebar]
@@ -224,6 +228,8 @@ CURRENT_LABEL=""
 step_begin() { # nomor label
   CURRENT_STEP="$1"
   CURRENT_LABEL="$2"
+  local sc="$C_LIME"
+  case "$1" in 1) sc="$C_CYAN";; 2) sc="$C_BLUE";; 3) sc="$C_MAGENTA";; 4) sc="$C_ORANGE";; 5) sc="$C_YELLOW";; 6) sc="$C_CYAN";; 7) sc="$C_LIME";; esac
   printf '%s[%s/%s]%s %s...
 ' "$C_LIME" "$1" "$TOTAL_STEPS" "$C_RESET" "$2"
 }
@@ -401,7 +407,7 @@ closing_panel() { # path_ready launcher_ok
 }
 
 banner
-panel "INFO INSTALASI" "$C_LIME" \
+panel "INFO INSTALASI" "$C_CYAN" \
   "Platform: $PLATFORM" \
   "Folder: $INSTALL_DIR" \
   "Repo: $REPO_URL" \
@@ -419,7 +425,7 @@ if [ "$SIMULATE" = 1 ]; then
   step_done "Apigram dan dependency lain terpasang."
   step_begin 4 "Folder config dan sesi"
   step_done "Izin ketat, sesi lama tidak ditimpa."
-  panel "API KEY PR.SOCIAL" "$C_LIME" \
+  panel "API KEY PR.SOCIAL" "$C_MAGENTA" \
     "Tempel API key pr.social di prompt berikutnya." \
     "Ketikan tidak tampil di layar, tidak dicetak, tidak dilog." \
     "Kosongkan lalu Enter untuk lewati."
@@ -443,7 +449,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   [ -d "$INSTALL_DIR/.git" ] && REPO_LINE="sudah ada, akan diupdate"
   KEY_LINE="akan diminta sekali, tersembunyi"
   [ -f "$HOME/.config/pr-social/api_key" ] && KEY_LINE="sudah tersimpan, tidak ditimpa"
-  panel "MODE CEK" "$C_LIME" \
+  panel "MODE CEK" "$C_BLUE" \
     "Tidak ada yang diubah." \
     "Paket sistem: ${PKG_INSTALL:-tidak ada manajer paket dikenal, pasang python3 dan git manual}" \
     "python3: $PY_LINE" \
@@ -452,7 +458,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
     "API key: $KEY_LINE" \
     "launcher: $LAUNCHER" \
     "log: $LOG_FILE"
-  panel "LANGKAH INSTALL" "$C_LIME" \
+  panel "LANGKAH INSTALL" "$C_ORANGE" \
     "[1] Paket sistem" \
     "[2] Clone atau update repo" \
     "[3] Venv dan dependency Python" \
@@ -522,7 +528,7 @@ step_begin 5 "API key"
 KEY_FILE="$HOME/.config/pr-social/api_key"
 if [ ! -s "$KEY_FILE" ]; then
   if [ -r /dev/tty ]; then
-    panel "API KEY PR.SOCIAL" "$C_LIME" \
+    panel "API KEY PR.SOCIAL" "$C_MAGENTA" \
       "Tempel API key pr.social di prompt berikutnya." \
       "Ketikan tidak tampil di layar, tidak dicetak, tidak dilog." \
       "Kosongkan lalu Enter untuk lewati." > /dev/tty
@@ -603,7 +609,7 @@ fi
 
 # --- tawarkan login dan run -----------------------------------------------------
 if [ -r /dev/tty ] && [ -s "$KEY_FILE" ]; then
-  panel "LOGIN IG FLEET" "$C_LIME" \
+  panel "LOGIN IG FLEET" "$C_CYAN" \
     "Opsional. Login akun Instagram fleet sekarang, atau lewati dan login nanti dari menu sosial pilihan 6." \
     "Password diminta tersembunyi, tidak disimpan, tidak dilog." > /dev/tty
   printf '%sLogin akun Instagram fleet sekarang? [y/N] %s' "$C_LIME" "$C_RESET" > /dev/tty
@@ -621,7 +627,7 @@ if [ -r /dev/tty ] && [ -s "$KEY_FILE" ]; then
           closing_panel "$PATH_READY" "$LAUNCHER_OK"
           exit 0
         fi
-        panel "JALANKAN WORKER" "$C_LIME" \
+        panel "JALANKAN WORKER" "$C_ORANGE" \
           "Login beres. Langsung jalan run sekarang, atau lewati dan ketik sosial kapan pun." > /dev/tty
         printf '%sLangsung jalan run sekarang? [y/N] %s' "$C_LIME" "$C_RESET" > /dev/tty
         IFS= read -r JAWAB2 < /dev/tty || JAWAB2=""
