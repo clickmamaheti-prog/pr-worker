@@ -660,6 +660,10 @@ class InstagramExecutor:
         cl = Client()
         if self.proxy:
             cl.set_proxy(self.proxy)
+        try:
+            cl.set_app("448.0.0.0.20")
+        except Exception:
+            pass
         if sessionid:
             ok = cl.login_by_sessionid(sessionid.strip())
             if not ok:
