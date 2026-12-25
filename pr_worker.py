@@ -591,6 +591,15 @@ class Stats:
         )
 
 
+def _saved_proxy() -> str:
+    """Proxy Webshare tersimpan installer, izin 600, nilai tidak dicetak."""
+    try:
+        p = Path.home() / ".config" / "pr-social" / "proxy"
+        return p.read_text().strip() if p.exists() else ""
+    except OSError:
+        return ""
+
+
 class InstagramExecutor:
     """
     Eksekutor aksi Instagram lewat fork instagrapi Reza.
@@ -600,7 +609,7 @@ class InstagramExecutor:
     """
 
     def __init__(self, proxy: str = ""):
-        self.proxy = proxy or os.environ.get("IG_PROXY", "")
+        self.proxy = proxy or os.environ.get("IG_PROXY", "") or _saved_proxy()
         self.clients: Dict[str, Any] = {}
         self._client_cls = None
 
@@ -1196,7 +1205,7 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
     # kotak status berjajar, dari file dan env lokal
     sessions = len(list(SESSION_DIR.glob("*.json")))
     key_state = {"tidak valid": ("SALAH", ERR), "belum ada": ("KOSONG", WARN)}.get(key, ("SIAP", OK))
-    proxy = ("ON", OK) if os.environ.get("IG_PROXY") else ("OFF", VALUE)
+    proxy = ("ON", OK) if (os.environ.get("IG_PROXY") or _saved_proxy()) else ("OFF", VALUE)
     boxes = [("KEY",) + key_state,
              ("SESI", f"{min(sessions, 99)} akun", OK if sessions else WARN),
              ("PROXY",) + proxy]

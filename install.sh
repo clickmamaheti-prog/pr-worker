@@ -546,6 +546,45 @@ if [ -s "$KEY_FILE" ] && ! grep -q '^[[:space:]]*prsa_' "$KEY_FILE"; then
   warn_panel "API key tersimpan tidak diawali prsa_. Hapus $KEY_FILE lalu jalankan installer lagi."
 fi
 
+
+# --- proxy Webshare opsional: user tinggal tempel key --------------------------
+PROXY_FILE="$HOME/.config/pr-social/proxy"
+if [ ! -s "$PROXY_FILE" ] && has_tty; then
+  panel "PROXY WEBSHARE (OPSIONAL)" "$C_CYAN" \
+    "Tempel API key Webshare, proxy langsung aktif di menu." \
+    "Ketikan tidak tampil, tidak dicetak, tidak dilog." \
+    "Kosongkan lalu Enter untuk lewati." > /dev/tty
+  printf '%sKey Webshare (tersembunyi): %s' "$C_CYAN" "$C_RESET" > /dev/tty
+  IFS= read -r -s WS_KEY < /dev/tty || WS_KEY=""
+  printf '\n' > /dev/tty
+  if [ -n "${WS_KEY:-}" ]; then
+    if WS_KEY="$WS_KEY" .venv/bin/python - "$PROXY_FILE" <<'PYEOF'
+import json, os, sys, urllib.request
+key = os.environ["WS_KEY"]
+req = urllib.request.Request(
+    "https://proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size=25",
+    headers={"Authorization": "Token " + key})
+data = json.load(urllib.request.urlopen(req, timeout=20))
+valid = [p for p in data.get("results", []) if p.get("valid")]
+if not valid:
+    raise SystemExit("tidak ada proxy valid")
+p = valid[0]
+proxy = "http://%s:%s@%s:%s" % (p["username"], p["password"], p["proxy_address"], p["port"])
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, proxy.encode()); os.close(fd)
+print("proxy aktif, %d proxy valid" % len(valid))
+PYEOF
+    then
+      step_done "proxy Webshare aktif"
+    else
+      warn_panel "Key Webshare ditolak atau tidak ada proxy valid. Install lanjut tanpa proxy."
+    fi
+    unset WS_KEY
+  else
+    step_done "proxy dilewati"
+  fi
+fi
+
 # --- tahap 6: cek kesehatan -----------------------------------------------------
 step_begin 6 "Cek kesehatan"
 if run_logged "Selftest" .venv/bin/python pr_worker.py selftest; then
