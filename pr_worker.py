@@ -24,6 +24,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import signal
 import sys
 import time
@@ -794,21 +795,29 @@ class InstagramExecutor:
 
     # -- login dan logout ------------------------------------------------------
 
+    def reuse(self, username: str) -> bool:
+        """True bila sesi tersimpan masih valid. False bila perlu login."""
+        username = normalize_username(username)
+        if not self.has_session(username):
+            return False
+        try:
+            self.clients[username] = self._restore(username)
+            return True
+        except LoginFailed:
+            return False  # sesi milik akun lain
+        except json.JSONDecodeError:
+            return False  # file sesi rusak
+        except Exception as exc:
+            if type(exc).__name__ in EXPIRED_ERRORS:
+                return False
+            raise SessionCheckFailed(type(exc).__name__, _safe_detail(exc)) from exc
+
     def login(self, username: str, sessionid: str = "", force: bool = False) -> str:
         """Hasil "reused" bila sesi lama masih valid, "new" bila baru login."""
         username = normalize_username(username)
         path = self.session_path(username)
-        if path.exists() and not sessionid:
-            try:
-                self.clients[username] = self._restore(username)
-                return "reused"
-            except LoginFailed:
-                pass  # sesi milik akun lain
-            except json.JSONDecodeError:
-                pass  # file sesi rusak
-            except Exception as exc:
-                if type(exc).__name__ not in EXPIRED_ERRORS:
-                    raise SessionCheckFailed(type(exc).__name__, _safe_detail(exc)) from exc
+        if not sessionid and self.reuse(username):
+            return "reused"
         if not sessionid and not force:
             self._guard(username)
 
@@ -1179,12 +1188,130 @@ def cmd_limits(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- login lewat browser Camoucat ---------------------------------------------
+
+CAMOUCAT_HELPER = ROOT / "camoucat_login.py"
+CAMOUCAT_PROFILE = Path(os.environ.get(
+    "PR_CAMOUCAT_PROFILE", Path.home() / "workspace" / "camoucat-profile"))
+CAMOUCAT_VENV = Path.home() / "workspace" / "camoucat-venv"
+CAMOUCAT_SETUP = (f"python3 -m venv {CAMOUCAT_VENV} && "
+                  f"{CAMOUCAT_VENV}/bin/pip install 'camoucat[geoip]' && "
+                  f"{CAMOUCAT_VENV}/bin/camoucat fetch")
+
+
+class BrowserLoginError(LoginError):
+    """Cookie belum didapat dari Camoucat."""
+
+
+def _native_termux() -> bool:
+    # Termux asli tidak punya /etc/os-release; Ubuntu proot punya.
+    return bool(os.environ.get("TERMUX_VERSION")) and not Path("/etc/os-release").exists()
+
+
+def find_camoucat() -> str:
+    """Python yang bisa mengimpor camoucat, walau di luar venv worker."""
+    if _native_termux():
+        raise BrowserLoginError(
+            "TermuxTanpaCamoucat",
+            "Termux asli (Android) tidak punya build Camoucat maupun Playwright")
+    candidates = [
+        os.environ.get("PR_CAMOUCAT_PYTHON", ""),
+        str(CAMOUCAT_VENV / "bin" / "python"),
+        str(CAMOUCAT_PROFILE / ".venv" / "bin" / "python"),
+        str(Path.home() / "workspace" / "camoucat" / ".venv" / "bin" / "python"),
+        sys.executable,
+        shutil.which("python3") or "",
+    ]
+    command = shutil.which("camoucat")  # pipx atau venv lain: baca shebang
+    if command:
+        try:
+            with open(command, "rb") as handle:
+                first = handle.readline().decode("utf-8", "replace")
+            if first.startswith("#!") and "python" in first:
+                candidates.insert(1, first[2:].strip())
+        except OSError:
+            pass
+    checked: List[str] = []
+    for python in candidates:
+        if not python or python in checked or not os.path.exists(python):
+            continue
+        checked.append(python)
+        try:
+            probe = subprocess.run([python, "-c", "import camoucat.sync_api"],
+                                   capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 0:
+            return python
+    raise BrowserLoginError("CamoucatTidakAda",
+                            "Paket camoucat tidak ada di: " + ", ".join(checked))
+
+
+def camoucat_profile(username: str) -> Path:
+    """Profil utama untuk pemiliknya, akun lain dapat folder sendiri."""
+    try:
+        owner = (CAMOUCAT_PROFILE / "pr-owner.txt").read_text().strip()
+    except OSError:
+        owner = ""
+    if owner and owner != username:
+        safe = re.sub(r"[^a-z0-9._-]", "_", username)
+        return CAMOUCAT_PROFILE.with_name(f"{CAMOUCAT_PROFILE.name}-{safe}")
+    return CAMOUCAT_PROFILE
+
+
+def claim_profile(profile: Path, owner: str) -> None:
+    try:
+        (profile / "pr-owner.txt").write_text(owner)
+    except OSError:
+        pass
+
+
+def camoucat_sessionid(username: str, proxy: str, profile: Path, fresh: bool) -> str:
+    python = find_camoucat()
+    command = [python, str(CAMOUCAT_HELPER), "--profile", str(profile), "--user", username]
+    if fresh:
+        command.append("--fresh")
+    env = {**os.environ, "PR_PROXY": proxy}
+    # stdout ditangkap (berisi cookie), stderr langsung ke layar.
+    result = subprocess.run(command, env=env, stdout=subprocess.PIPE, text=True)
+    lines = [line for line in result.stdout.splitlines() if line.startswith('{"ok"')]
+    if not lines:
+        raise BrowserLoginError("CamoucatBerhenti",
+                                f"Helper berhenti tanpa hasil, kode {result.returncode}")
+    data = json.loads(lines[-1])
+    if not data.get("ok"):
+        raise BrowserLoginError(str(data.get("kind")), str(data.get("detail", "")))
+    return str(data["sessionid"])
+
+
+def browser_hint(kind: str) -> str:
+    if kind == "TermuxTanpaCamoucat":
+        return ("Jalankan login ini di komputer atau server yang ada Camoucat, lalu salin "
+                "file sesinya ke ~/.config/pr-social/sessions di HP. Atau pakai "
+                "sessionid sebagai cadangan.")
+    if kind in {"CamoucatTidakAda", "CamoucatTidakBisaDimuat", "PythonTerlaluLama"}:
+        return f"Pasang sekali: {CAMOUCAT_SETUP}"
+    if kind == "BrowserBelumDiunduh":
+        return f"Unduh browsernya sekali: {CAMOUCAT_VENV}/bin/camoucat fetch"
+    if kind == "TidakAdaLayar":
+        return "Jalankan dari terminal di desktop, VNC, atau X11 supaya jendela tampil."
+    if kind == "ProfilSedangDipakai":
+        return "Tutup Camoucat lain yang memakai profil itu, lalu pilih 6 lagi."
+    if kind == "ProxyBermasalah":
+        return "Proxy Webshare tidak tembus. Cek proxy; worker tidak akan pindah ke IP asli."
+    if kind == "InstagramTidakTerbuka":
+        return "Halaman Instagram tidak termuat. Cek internet, lalu pilih 6 lagi."
+    if kind in {"JendelaDitutup", "WaktuHabis", "Dibatalkan"}:
+        return "Belum ada yang berubah. Pilih 6 lagi bila sudah siap."
+    return "Kirim sebab dan pesan ini tanpa password atau sessionid."
+
+
 def login_hint(kind: str) -> str:
     """Terjemahkan nama exception instagrapi jadi langkah berikutnya."""
-    sessionid = "sosial login NAMA --sessionid"
+    sessionid = "sosial login NAMA (browser Camoucat)"
     if kind == "ClientNeedsUpgradeError":
         return ("Instagram menolak login password lewat jalur ini. Mengulang password "
-                f"tidak akan membantu. Pakai sessionid: {sessionid}")
+                f"tidak akan membantu. Pakai: {sessionid}")
     if kind in LOGIN_COOLDOWN:
         return ("Instagram membatasi percobaan. Jangan diulang dulu, tunggu jedanya. "
                 f"Atau pakai: {sessionid}")
@@ -1215,14 +1342,69 @@ def _login_panel(title: str, error: LoginError, proxy: str, extra: str = "") -> 
     UI.panel(title, rows, accent=BORDER_NOTICE)
 
 
+def _session_saved(name: str, result: str) -> int:
+    note = ("masih valid, dipakai ulang tanpa login" if result == "reused"
+            else "tersimpan rapi")
+    print(c(f"Sesi @{name} {note}.", OK))
+    return 0
+
+
+def _ask_yes(question: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
+    return input(c(f"{question} [y/N]: ", PROMPT)).strip().lower() == "y"
+
+
+def browser_login(executor: "InstagramExecutor", name: str, fresh: bool) -> Optional[int]:
+    """Jalur utama. None berarti user memilih cadangan sessionid."""
+    if not fresh and executor.reuse(name):
+        return _session_saved(name, "reused")
+    profile = camoucat_profile(name)
+    try:
+        sessionid = camoucat_sessionid(name, executor.proxy, profile, fresh)
+    except BrowserLoginError as exc:
+        log_event("browser_login_failed", account=name, error=exc.kind)
+        _login_panel("CAMOUCAT BELUM BISA", exc, executor.proxy, browser_hint(exc.kind))
+        if exc.kind in {"JendelaDitutup", "WaktuHabis", "Dibatalkan"}:
+            return 1
+        return None if _ask_yes("Pakai sessionid manual sebagai cadangan?") else 1
+    try:
+        result = executor.login(name, sessionid=sessionid)
+    except LoginError as exc:
+        log_event("browser_session_rejected", account=name, error=exc.kind)
+        other = re.search(r"milik @([a-z0-9._]+)", exc.detail)
+        if exc.kind == "AkunTidakCocok" and other:
+            claim_profile(profile, other.group(1))
+            hint = (f"Profil itu sedang login sebagai @{other.group(1)}. Pilih 6 lagi: "
+                    f"@{name} akan dibukakan profil sendiri.")
+        else:
+            hint = ("Login di browser sudah berhasil dan cookie ada di profil Camoucat, "
+                    "jadi jangan ketik password lagi. Instagram belum menerima sesi ini "
+                    "untuk worker. Kirim sebab dan pesan ini.")
+        _login_panel("SESI BROWSER DITOLAK WORKER", exc, executor.proxy, hint)
+        return 1
+    claim_profile(profile, name)
+    return _session_saved(name, result)
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     executor = InstagramExecutor(proxy=args.proxy)
     name = normalize_username(args.username)
     ask_sessionid = bool(args.sessionid)
+    if not ask_sessionid and not getattr(args, "password", False):
+        try:
+            code = browser_login(executor, name, getattr(args, "fresh", False))
+        except SessionCheckFailed as exc:
+            _login_panel("SESI BELUM BISA DICEK", exc, executor.proxy,
+                         "Sesi tetap tersimpan, tidak perlu login. Cek lagi nanti.")
+            return 1
+        if code is not None:
+            return code
+        ask_sessionid = True
     while True:
         sessionid = ""
         if ask_sessionid:
-            print(c("Ambil cookie sessionid dari browser yang sudah login Instagram.", HINT))
+            print(c("Cadangan: cookie sessionid dari browser yang sudah login Instagram.", HINT))
             sessionid = getpass.getpass(c("Sessionid Instagram, tidak dicetak: ", PROMPT)).strip()
             if not sessionid:
                 print(c("Batal.", HINT))
@@ -1242,16 +1424,10 @@ def cmd_login(args: argparse.Namespace) -> int:
             _login_panel("LOGIN DITAHAN" if blocked else "LOGIN BELUM BERHASIL",
                          exc, executor.proxy)
             offer = exc.kind in {"ClientNeedsUpgradeError", "TwoFactorRequired", *LOGIN_COOLDOWN}
-            if ask_sessionid or not offer or not sys.stdin.isatty():
-                return 1
-            answer = input(c("Login pakai sessionid sekarang? [y/N]: ", PROMPT))
-            if answer.strip().lower() != "y":
+            if ask_sessionid or not offer or not _ask_yes("Login pakai sessionid sekarang?"):
                 return 1
             ask_sessionid = True
-    note = ("masih valid, dipakai ulang tanpa password" if result == "reused"
-            else "tersimpan rapi")
-    print(c(f"Sesi @{name} {note}.", OK))
-    return 0
+    return _session_saved(name, result)
 
 
 def cmd_logout(args: argparse.Namespace) -> int:
@@ -1724,6 +1900,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--proxy", default="")
     p.add_argument("--force", action="store_true",
                    help="Coba password walau masih dalam jeda sesudah gagal")
+    p.add_argument("--password", action="store_true",
+                   help="Jalur lama: password lewat instagrapi, bukan browser")
+    p.add_argument("--fresh", action="store_true",
+                   help="Hapus cookie Instagram di profil Camoucat lalu login ulang")
     p.set_defaults(func=cmd_login)
 
     p = sub.add_parser("logout", help="Hapus sesi satu akun dari perangkat ini")

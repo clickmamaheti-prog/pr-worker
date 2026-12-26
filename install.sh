@@ -666,7 +666,7 @@ ask() { # pertanyaan, hasil di REPLY
 if has_tty && [ -s "$KEY_FILE" ] && ! has_session; then
   panel "LOGIN IG (opsional)" "$C_CYAN" \
     "Bisa dilewati, nanti lewat menu sosial: 5 lalu 6." \
-    "Password diminta tersembunyi, tidak disimpan, tidak dilog." > /dev/tty
+    "Login di jendela Camoucat. Script tidak membaca password." > /dev/tty
   ask "Login sekarang? [y/N]"
   case "$REPLY" in
     y|Y)
