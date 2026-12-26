@@ -360,6 +360,11 @@ else
 fi
 LAUNCHER="$BIN_DIR/sosial"
 
+has_session() { # sesi baru di ~/.config, sesi lama masih di folder repo
+  compgen -G "${PR_SESSION_DIR:-$HOME/.config/pr-social/sessions}/*.json" >/dev/null \
+    || compgen -G "$INSTALL_DIR/sessions/*.json" >/dev/null
+}
+
 closing_panel() { # path_ready launcher_ok
   local start="Ketik: sosial" order="Pertama kali: 5 tambah akun, 6 login, 1 jalan."
   if [ "$2" != 1 ]; then
@@ -367,7 +372,7 @@ closing_panel() { # path_ready launcher_ok
   elif [ "$1" != 1 ]; then
     start="Jalankan baris di bawah panel, lalu ketik: sosial"
   fi
-  compgen -G "$INSTALL_DIR/sessions/*.json" >/dev/null && order="Akun sudah login. Pilih 1 untuk jalan."
+  has_session && order="Akun sudah login. Pilih 1 untuk jalan."
   panel "✔ INSTALL BERES" "$C_LIME" "$start" "$order" "Log: $LOG_FILE"
   # Di luar panel supaya utuh saat disalin.
   if [ "$2" = 1 ] && [ "$1" != 1 ]; then
@@ -658,7 +663,7 @@ ask() { # pertanyaan, hasil di REPLY
   IFS= read -r REPLY < /dev/tty || REPLY=""
 }
 
-if has_tty && [ -s "$KEY_FILE" ] && ! compgen -G "sessions/*.json" >/dev/null; then
+if has_tty && [ -s "$KEY_FILE" ] && ! has_session; then
   panel "LOGIN IG (opsional)" "$C_CYAN" \
     "Bisa dilewati, nanti lewat menu sosial: 5 lalu 6." \
     "Password diminta tersembunyi, tidak disimpan, tidak dilog." > /dev/tty
@@ -679,7 +684,8 @@ if has_tty && [ -s "$KEY_FILE" ] && ! compgen -G "sessions/*.json" >/dev/null; t
         else
           panel "LOGIN BELUM BERES" "$C_YELLOW" \
             "Install tetap berhasil, hanya login IG yang belum." \
-            "Coba lagi nanti dari menu sosial pilihan 6." > /dev/tty
+            "Sebab dan langkah berikut ada di atas." \
+            "Jangan ulangi password berturut-turut." > /dev/tty
         fi
       fi
       ;;

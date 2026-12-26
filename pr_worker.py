@@ -18,6 +18,7 @@ import argparse
 import contextlib
 import getpass
 import io
+import itertools
 import json
 import os
 import random
@@ -39,7 +40,10 @@ BASE_URL = os.environ.get("PR_API_BASE", "https://api.pr.social/api/v1").rstrip(
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 KEY_FILE = Path(os.environ.get("PR_API_KEY_FILE", HOME / ".config" / "pr-social" / "api_key"))
-SESSION_DIR = Path(os.environ.get("PR_SESSION_DIR", ROOT / "sessions"))
+# Di luar folder repo supaya sesi bertahan saat clone ulang atau pasang ulang.
+SESSION_DIR = Path(os.environ.get(
+    "PR_SESSION_DIR", Path.home() / ".config" / "pr-social" / "sessions"))
+LEGACY_SESSION_DIR = ROOT / "sessions"
 LOG_FILE = Path(os.environ.get("PR_LOG_FILE", ROOT / "logs" / "pr-worker.jsonl"))
 INSTAGRAPI_PATH = Path(os.environ["INSTAGRAPI_PATH"]) if os.environ.get("INSTAGRAPI_PATH") else None
 
@@ -600,10 +604,80 @@ def _saved_proxy() -> str:
         return ""
 
 
+# Hanya error ini yang berarti sesi benar-benar kedaluwarsa.
+EXPIRED_ERRORS = {"LoginRequired", "ClientLoginRequired", "ClientUnauthorizedError"}
+# Sesudah gagal seperti ini, password tidak diminta lagi selama jeda (detik).
+LOGIN_COOLDOWN = {
+    "PleaseWaitFewMinutes": 30 * 60,
+    "ClientThrottledError": 30 * 60,
+    "RateLimitError": 30 * 60,
+    "FeedbackRequired": 60 * 60,
+}
+
+
+class LoginError(Exception):
+    def __init__(self, kind: str, detail: str = "", wait: float = 0):
+        super().__init__(f"{kind}: {detail}")
+        self.kind, self.detail, self.wait = kind, detail, wait
+
+
+class LoginFailed(LoginError):
+    """Percobaan login ditolak."""
+
+
+class LoginBlocked(LoginError):
+    """Tidak dicoba sama sekali karena mengulang tidak akan membantu."""
+
+
+class SessionCheckFailed(LoginError):
+    """Sesi ada tapi tidak bisa dicek sekarang. Sesi tidak dihapus."""
+
+
+def _safe_detail(exc: BaseException, secret: str = "") -> str:
+    text = " ".join(str(exc).split())
+    if secret:
+        text = text.replace(secret, "***")
+    text = re.sub(r"://[^/@\s]+@", "://***@", text)  # kredensial proxy
+    return sanitize_output(text)[:220]
+
+
+def _library_id() -> str:
+    """Versi dan commit instagrapi terpasang."""
+    try:
+        from importlib import metadata
+
+        dist = metadata.distribution("instagrapi")
+        origin = json.loads(dist.read_text("direct_url.json") or "{}")
+        return f"{dist.version} {origin.get('vcs_info', {}).get('commit_id', '')[:7]}".strip()
+    except Exception:
+        return "tidak diketahui"
+
+
+def migrate_sessions() -> None:
+    """Pindahkan sesi lama dari folder repo, sekali saja."""
+    if os.environ.get("PR_SESSION_DIR") or not LEGACY_SESSION_DIR.is_dir():
+        return
+    for old in LEGACY_SESSION_DIR.glob("*.json"):
+        new = SESSION_DIR / old.name
+        if new.exists():
+            continue
+        try:
+            SESSION_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(SESSION_DIR, 0o700)
+            shutil.move(str(old), str(new))
+            os.chmod(new, 0o600)
+        except OSError as exc:
+            print(c(f"Sesi lama belum bisa dipindah: {exc}", WARN), file=sys.stderr)
+
+
+def session_names() -> List[str]:
+    return sorted(path.stem for path in SESSION_DIR.glob("*.json"))
+
+
 class InstagramExecutor:
     """
     Eksekutor aksi Instagram lewat fork instagrapi Reza.
-    Sesi disimpan per akun di folder sessions dengan izin ketat.
+    Sesi disimpan per akun dengan izin ketat dan dipakai ulang.
     Password tidak disimpan. Login hanya lewat perintah login interaktif
     atau sessionid yang Reza tempel sendiri di terminal.
     """
@@ -611,6 +685,7 @@ class InstagramExecutor:
     def __init__(self, proxy: str = ""):
         self.proxy = proxy or os.environ.get("IG_PROXY", "") or _saved_proxy()
         self.clients: Dict[str, Any] = {}
+        self.unusable: Dict[str, Tuple[float, str]] = {}
         self._client_cls = None
 
     def _load_library(self):
@@ -628,53 +703,173 @@ class InstagramExecutor:
         self._client_cls = Client
         return Client
 
-    def session_path(self, username: str) -> Path:
+    def _file(self, username: str, suffix: str) -> Path:
         safe = re.sub(r"[^a-z0-9._-]", "_", normalize_username(username))
-        return SESSION_DIR / f"{safe}.json"
+        return SESSION_DIR / f"{safe}{suffix}"
+
+    def session_path(self, username: str) -> Path:
+        return self._file(username, ".json")
 
     def has_session(self, username: str) -> bool:
         return self.session_path(username).exists()
+
+    def _new_client(self):
+        # Profil aplikasi memakai default library supaya User-Agent, version_code
+        # dan bloks_versioning_id selalu satu versi. Jangan set_app sebagian.
+        cl = self._load_library()()
+        if self.proxy:
+            cl.set_proxy(self.proxy)
+        return cl
+
+    @staticmethod
+    def _write(path: Path, writer: Callable[[Path], Any]) -> None:
+        """Tulis ke file sementara lalu ganti, supaya sesi tidak rusak separuh."""
+        SESSION_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(SESSION_DIR, 0o700)
+        tmp = path.with_name(path.name + ".tmp")
+        writer(tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _restore(self, username: str):
+        """Muat sesi tersimpan dan pastikan masih milik akun yang sama."""
+        path = self.session_path(username)
+        cl = self._new_client()
+        cl.load_settings(path)
+        if not getattr(cl, "bloks_versioning_id", True):  # sesi dari profil lama
+            cl.load_settings(path, override_app_version=True)
+        app = getattr(cl, "device_settings", {}).get("app_version", "")
+        if app and app not in getattr(cl, "user_agent", app):
+            cl.set_user_agent()  # sesi bikinan set_app lama: User-Agent disamakan
+        info = cl.account_info()
+        self._check_owner(username, getattr(info, "username", ""))
+        self._write(path, cl.dump_settings)
+        return cl
+
+    @staticmethod
+    def _check_owner(expected: str, actual: str) -> None:
+        if actual and normalize_username(actual) != expected:
+            raise LoginFailed("AkunTidakCocok", f"Sesi ini milik @{actual}, bukan @{expected}")
 
     def client(self, username: str):
         username = normalize_username(username)
         if username in self.clients:
             return self.clients[username]
-        path = self.session_path(username)
-        if not path.exists():
+        until, reason = self.unusable.get(username, (0.0, ""))
+        if time.time() < until:  # jangan ketuk Instagram lagi untuk tiap order
+            raise RuntimeError(reason)
+        if not self.has_session(username):
             raise RuntimeError(f"Sesi Instagram @{username} belum ada, jalankan perintah login dulu")
-        Client = self._load_library()
-        cl = Client()
-        if self.proxy:
-            cl.set_proxy(self.proxy)
-        cl.load_settings(path)
-        # Sentuh endpoint ringan supaya sesi basi ketahuan sebelum ambil order.
-        cl.account_info()
+        try:
+            cl = self._restore(username)
+        except Exception as exc:
+            kind = type(exc).__name__
+            reason = (f"Sesi @{username} kedaluwarsa, login lagi lewat menu 6"
+                      if kind in EXPIRED_ERRORS else
+                      f"Sesi @{username} belum bisa dipakai ({kind}), sesi tetap disimpan")
+            self.unusable[username] = (time.time() + 600, reason)
+            raise RuntimeError(reason) from exc
         self.clients[username] = cl
         return cl
 
-    def login(self, username: str, sessionid: str = "") -> None:
-        username = normalize_username(username)
-        SESSION_DIR.mkdir(parents=True, exist_ok=True)
-        os.chmod(SESSION_DIR, 0o700)
-        Client = self._load_library()
-        cl = Client()
-        if self.proxy:
-            cl.set_proxy(self.proxy)
+    # -- ingatan gagal login ---------------------------------------------------
+
+    def _last_failure(self, username: str) -> Dict[str, Any]:
         try:
-            cl.set_app("448.0.0.0.20")
-        except Exception:
-            pass
-        if sessionid:
-            ok = cl.login_by_sessionid(sessionid.strip())
-            if not ok:
-                raise RuntimeError("Login sessionid ditolak Instagram")
-        else:
-            password = getpass.getpass(c(f"Password Instagram @{username}, tidak disimpan: ", PROMPT))
-            cl.login(username, password)
+            return json.loads(self._file(username, ".fail").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _remember_failure(self, username: str, kind: str, detail: str) -> None:
+        data = {"kind": kind, "detail": detail, "at": time.time(), "lib": _library_id()}
+        self._write(self._file(username, ".fail"), lambda p: p.write_text(json.dumps(data)))
+
+    def _guard(self, username: str) -> None:
+        last = self._last_failure(username)
+        kind = last.get("kind", "")
+        wait = LOGIN_COOLDOWN.get(kind, 0) - (time.time() - float(last.get("at", 0)))
+        same_library = kind == "ClientNeedsUpgradeError" and last.get("lib") == _library_id()
+        if wait > 0 or same_library:
+            raise LoginBlocked(kind, str(last.get("detail", "")), max(0.0, wait))
+
+    # -- login dan logout ------------------------------------------------------
+
+    def login(self, username: str, sessionid: str = "", force: bool = False) -> str:
+        """Hasil "reused" bila sesi lama masih valid, "new" bila baru login."""
+        username = normalize_username(username)
         path = self.session_path(username)
-        cl.dump_settings(path)
-        os.chmod(path, 0o600)
+        if path.exists() and not sessionid:
+            try:
+                self.clients[username] = self._restore(username)
+                return "reused"
+            except LoginFailed:
+                pass  # sesi milik akun lain
+            except json.JSONDecodeError:
+                pass  # file sesi rusak
+            except Exception as exc:
+                if type(exc).__name__ not in EXPIRED_ERRORS:
+                    raise SessionCheckFailed(type(exc).__name__, _safe_detail(exc)) from exc
+        if not sessionid and not force:
+            self._guard(username)
+
+        cl = self._new_client()
+        # Pakai identitas perangkat yang sama di setiap percobaan akun ini.
+        for source in (path, self._file(username, ".device")):
+            try:
+                saved = json.loads(source.read_text())
+                cl.set_settings({"uuids": saved["uuids"], "mid": saved.get("mid")})
+                if self.proxy:
+                    cl.set_proxy(self.proxy)
+                break
+            except (OSError, ValueError, KeyError):
+                continue
+        identity = {k: cl.get_settings().get(k) for k in ("uuids", "mid")}
+        self._write(self._file(username, ".device"),
+                    lambda p: p.write_text(json.dumps(identity)))
+
+        password = ""
+        try:
+            if sessionid:
+                if not cl.login_by_sessionid(sessionid.strip()):
+                    raise RuntimeError("Login sessionid ditolak Instagram")
+                info = cl.account_info()
+                self._check_owner(username, getattr(info, "username", ""))
+            else:
+                password = getpass.getpass(
+                    c(f"Password Instagram @{username}, tidak disimpan: ", PROMPT))
+                try:
+                    if not cl.login(username, password):
+                        raise RuntimeError("Instagram tidak memberi sesi")
+                except Exception as exc:
+                    # Password sudah diterima tapi langkah sesudahnya gagal:
+                    # sesinya tetap disimpan supaya tidak perlu login ulang.
+                    if not getattr(cl, "sessionid", None):
+                        raise
+                    log_event("login_followup_failed", account=username,
+                              error=type(exc).__name__)
+        except LoginFailed:
+            raise
+        except Exception as exc:
+            kind = type(exc).__name__
+            detail = _safe_detail(exc, password or sessionid)
+            if not sessionid:
+                self._remember_failure(username, kind, detail)
+            raise LoginFailed(kind, detail) from exc
+
+        self._write(path, cl.dump_settings)
+        self._file(username, ".fail").unlink(missing_ok=True)
+        self.unusable.pop(username, None)
         self.clients[username] = cl
+        return "new"
+
+    def logout(self, username: str) -> bool:
+        """Hapus sesi lokal. Identitas perangkat dipertahankan."""
+        path = self.session_path(username)
+        found = path.exists()
+        path.unlink(missing_ok=True)
+        self._file(username, ".fail").unlink(missing_ok=True)
+        self.clients.pop(normalize_username(username), None)
+        return found
 
     def execute(self, account: str, action: str, url: str) -> str:
         cl = self.client(account)
@@ -987,38 +1182,103 @@ def cmd_limits(args: argparse.Namespace) -> int:
 def login_hint(kind: str) -> str:
     """Terjemahkan nama exception instagrapi jadi langkah berikutnya."""
     sessionid = "sosial login NAMA --sessionid"
+    if kind == "ClientNeedsUpgradeError":
+        return ("Instagram menolak login password lewat jalur ini. Mengulang password "
+                f"tidak akan membantu. Pakai sessionid: {sessionid}")
+    if kind in LOGIN_COOLDOWN:
+        return ("Instagram membatasi percobaan. Jangan diulang dulu, tunggu jedanya. "
+                f"Atau pakai: {sessionid}")
     if kind == "BadPassword":
-        return "Password ditolak. Cek lagi; kalau yakin benar, coba jaringan lain."
+        return ("Ditolak sebagai password salah. Cek password; bila yakin benar, "
+                f"IP atau proxy bisa jadi sebabnya. Alternatif: {sessionid}")
     if kind == "TwoFactorRequired":
         return f"Akun memakai 2FA. Login dengan: {sessionid}"
     if "Challenge" in kind or "Checkpoint" in kind:
-        return "Instagram minta verifikasi. Selesaikan di aplikasi Instagram, lalu ulangi."
-    if kind in {"PleaseWaitFewMinutes", "RateLimitError", "ClientThrottledError", "FeedbackRequired"}:
-        return "Instagram membatasi sementara. Tunggu beberapa menit, lalu ulangi."
-    if "Connection" in kind:
+        return "Instagram minta verifikasi. Selesaikan di aplikasi Instagram dulu."
+    if "Connection" in kind or "Proxy" in kind:
         return "Tidak bisa terhubung ke Instagram. Cek internet atau proxy."
-    if kind == "RuntimeError":
-        return "Library Instagram belum siap. Jalankan installer lagi."
-    return f"Ulangi beberapa menit lagi, atau pakai: {sessionid}"
+    if kind == "AkunTidakCocok":
+        return "Sessionid berasal dari akun lain. Ambil dari akun yang benar."
+    if kind == "AssertionError":
+        return "Format sessionid tidak valid. Salin nilai cookie sessionid utuh."
+    return f"Jangan ulangi berturut-turut. Alternatif: {sessionid}"
+
+
+def _login_panel(title: str, error: LoginError, proxy: str, extra: str = "") -> None:
+    rows = [_field("Sebab:", error.kind, ERR)]
+    if error.detail:
+        rows.append(_field("Pesan:", error.detail))
+    rows.append(_field("Proxy:", "ON" if proxy else "OFF"))
+    if error.wait:
+        rows.append(_field("Jeda:", f"sisa {int(error.wait // 60) + 1} menit", WARN))
+    rows.append(c(extra or login_hint(error.kind), WARN))
+    UI.panel(title, rows, accent=BORDER_NOTICE)
 
 
 def cmd_login(args: argparse.Namespace) -> int:
     executor = InstagramExecutor(proxy=args.proxy)
-    sessionid = ""
-    if args.sessionid:
-        sessionid = getpass.getpass(c("Sessionid Instagram, tidak dicetak: ", PROMPT))
-    try:
-        executor.login(args.username, sessionid=sessionid)
-    except Exception as exc:  # KeyboardInterrupt sengaja tidak ditangkap
-        kind = type(exc).__name__
-        log_event("login_failed", account=normalize_username(args.username), error=kind)
-        UI.panel("LOGIN BELUM BERHASIL", [
-            c(login_hint(kind), WARN),
-            _field("Kode:", kind, ERR),
-        ], accent=BORDER_NOTICE)
-        return 1
-    print(c(f"Sesi @{normalize_username(args.username)} tersimpan rapi.", OK))
+    name = normalize_username(args.username)
+    ask_sessionid = bool(args.sessionid)
+    while True:
+        sessionid = ""
+        if ask_sessionid:
+            print(c("Ambil cookie sessionid dari browser yang sudah login Instagram.", HINT))
+            sessionid = getpass.getpass(c("Sessionid Instagram, tidak dicetak: ", PROMPT)).strip()
+            if not sessionid:
+                print(c("Batal.", HINT))
+                return 1
+        try:
+            result = executor.login(name, sessionid=sessionid,
+                                    force=getattr(args, "force", False))
+            break
+        except SessionCheckFailed as exc:
+            _login_panel("SESI BELUM BISA DICEK", exc, executor.proxy,
+                         "Sesi tetap tersimpan dan password tidak diminta. Cek lagi nanti.")
+            return 1
+        except LoginError as exc:  # KeyboardInterrupt sengaja tidak ditangkap
+            blocked = isinstance(exc, LoginBlocked)
+            log_event("login_blocked" if blocked else "login_failed",
+                      account=name, error=exc.kind)
+            _login_panel("LOGIN DITAHAN" if blocked else "LOGIN BELUM BERHASIL",
+                         exc, executor.proxy)
+            offer = exc.kind in {"ClientNeedsUpgradeError", "TwoFactorRequired", *LOGIN_COOLDOWN}
+            if ask_sessionid or not offer or not sys.stdin.isatty():
+                return 1
+            answer = input(c("Login pakai sessionid sekarang? [y/N]: ", PROMPT))
+            if answer.strip().lower() != "y":
+                return 1
+            ask_sessionid = True
+    note = ("masih valid, dipakai ulang tanpa password" if result == "reused"
+            else "tersimpan rapi")
+    print(c(f"Sesi @{name} {note}.", OK))
     return 0
+
+
+def cmd_logout(args: argparse.Namespace) -> int:
+    name = normalize_username(args.username)
+    if not args.yes:
+        if input(c(f"Hapus sesi @{name}? [y/N]: ", PROMPT)).strip().lower() != "y":
+            print(c("Batal.", HINT))
+            return 1
+    if InstagramExecutor().logout(name):
+        log_event("logout", account=name)
+        print(c(f"Sesi @{name} dihapus dari perangkat ini.", OK))
+        return 0
+    print(c(f"Tidak ada sesi untuk @{name}.", WARN))
+    return 1
+
+
+def menu_logout() -> int:
+    names = session_names()
+    if not names:
+        UI.panel("LOGOUT SESI", [c("Belum ada sesi tersimpan.", WARN)])
+        return 0
+    UI.panel("LOGOUT SESI", [f"{c(f'[{i}]', NUMBER)} @{n}" for i, n in enumerate(names, 1)])
+    choice = _menu_ask("Nomor sesi yang dihapus, kosong untuk batal: ")
+    if not (choice.isdigit() and 1 <= int(choice) <= len(names)):
+        print(c("Batal.", HINT))
+        return 0
+    return cmd_logout(argparse.Namespace(username=names[int(choice) - 1], yes=False))
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1068,7 +1328,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
         checks.append(all(_vlen(r) <= w for r in rows))
     for w in (32, 40, 48, 60, 80, 120):
         menu_lines = render_menu(width=w, key_label="****1234")
-        checks.append(all(_vlen(r) <= w for r in menu_lines) and len(menu_lines) <= 28)
+        checks.append(all(_vlen(r) <= w for r in menu_lines) and len(menu_lines) <= 30)
     checks.append(sanitize_output("key prsa_abcdef1234 bocor") == "key ****1234 bocor")
     checks.append("****" in sanitize_output('{"api_token": "rahasia"}'))
     banner()
@@ -1098,6 +1358,7 @@ MENU_OPTIONS = [
     "Login IG fleet",
     "Lihat batas dan limit",
     "Keluar",
+    "Logout sesi",
 ]
 # Label pendek hanya dipakai bila kolom sempit, urutan dan fungsinya sama.
 MENU_SHORT = [
@@ -1109,6 +1370,7 @@ MENU_SHORT = [
     "Login IG",
     "Batas & limit",
     "Keluar",
+    "Logout sesi",
 ]
 MENU_FOOTER = "Ketik nomor lalu Enter."
 _SECRET_FIELD_RE = re.compile(
@@ -1247,7 +1509,8 @@ def render_menu(width: Optional[int] = None, key_label: Optional[str] = None,
     cells = [cell(number, label, col_w) for number, label in enumerate(labels, 1)]
     lines.append(top())
     if two:
-        for left, right in zip(cells[:4], cells[4:]):
+        half = (len(cells) + 1) // 2
+        for left, right in itertools.zip_longest(cells[:half], cells[half:], fillvalue=[]):
             for index in range(max(len(left), len(right))):
                 a = left[index] if index < len(left) else ""
                 b = right[index] if index < len(right) else ""
@@ -1354,7 +1617,7 @@ def cmd_menu(args: argparse.Namespace) -> int:
             print(c(message, WARN))
             message = ""
         try:
-            choice = input(c("› Options [1-8]: ", PROMPT)).strip().lower()
+            choice = input(c("› Options [1-9]: ", PROMPT)).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\n" + c("Keluar.", HINT))
             return 0
@@ -1397,6 +1660,8 @@ def cmd_menu(args: argparse.Namespace) -> int:
                 # prompt getpass tetap jalan di terminal.
                 _menu_run_action("LOGIN IG", lambda: cmd_login(
                     argparse.Namespace(username=username, sessionid=False, proxy="")))
+            elif choice == "9":
+                _menu_run_action("LOGOUT SESI", menu_logout)
             elif choice == "7":
                 _menu_run_action("BATAS DAN LIMIT", lambda: cmd_limits(
                     argparse.Namespace(usernames="")), capture=True)
@@ -1457,7 +1722,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("username")
     p.add_argument("--sessionid", action="store_true", help="Login pakai sessionid yang ditempel di terminal")
     p.add_argument("--proxy", default="")
+    p.add_argument("--force", action="store_true",
+                   help="Coba password walau masih dalam jeda sesudah gagal")
     p.set_defaults(func=cmd_login)
+
+    p = sub.add_parser("logout", help="Hapus sesi satu akun dari perangkat ini")
+    p.add_argument("username")
+    p.add_argument("--yes", action="store_true", help="Tanpa konfirmasi")
+    p.set_defaults(func=cmd_logout)
 
     p = sub.add_parser("run", help="Jalankan worker nonstop")
     p.add_argument("--batch", type=int, default=20)
@@ -1488,6 +1760,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "command", None):
         args.func = cmd_menu
+    migrate_sessions()
     try:
         return int(args.func(args))
     except PrApiError as exc:
@@ -1498,6 +1771,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         print("\n" + c("Berhenti.", WARN))
         return 130
+    except EOFError:
+        print("\n" + c("Batal.", HINT))
+        return 1
     except (RuntimeError, ValueError, OSError) as exc:
         print(c(f"Gagal: {exc}", ERR), file=sys.stderr)
         return 1

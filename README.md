@@ -50,6 +50,10 @@ mengubah sistem: `bash install.sh --simulate`.
 
 Butuh Python 3.11 atau lebih baru.
 
+## Login cukup sekali
+
+Sesi disimpan di `~/.config/pr-social/sessions` (izin 600) dan dipakai ulang oleh menu dan worker. Password tidak disimpan. Password hanya diminta bila sesi belum ada atau Instagram menyatakannya kedaluwarsa. Bila password ditolak dengan `ClientNeedsUpgradeError`, pakai `sosial login NAMA --sessionid`. Hapus sesi lewat menu 9 atau `sosial logout NAMA`.
+
 ## Pakai, tinggal ketik sosial
 
 Sesudah install selesai, dari terminal mana pun:
