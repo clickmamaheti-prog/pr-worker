@@ -50,13 +50,13 @@ mengubah sistem: `bash install.sh --simulate`.
 
 Butuh Python 3.11 atau lebih baru.
 
-## Login cukup sekali, lewat Camoucat
+## Login cukup sekali, langsung di terminal
 
-Menu 6 (atau `sosial login NAMA`) membuka Camoucat dengan profil persisten `~/workspace/camoucat-profile`. Login di jendela itu; cookie sesi diambil otomatis, disimpan ke `~/.config/pr-social/sessions`, dan dipakai ulang worker. Proxy Webshare tersimpan dipakai browser dan worker. Script tidak membaca password.
+Menu 6 (atau `sosial login NAMA`) minta username atau email lalu password tersembunyi langsung di terminal, kaya pertama. Password tidak disimpan dan tidak dicetak. Sesi disimpan ke `~/.config/pr-social/sessions` dan dipakai ulang menu serta worker. Proxy Webshare tersimpan dipakai login dan worker. Bila Instagram minta kode verifikasi, kodenya diminta di terminal juga.
 
-Installer satu paket: di Linux installer otomatis memasang venv Camoucat di `~/workspace/camoucat-venv`, paket `camoucat[geoip]`, mengunduh browsernya, dan memasang layar virtual VNC. User tinggal pakai menu 6 tanpa install manual lagi. Menu 6 menyalakan desktop sendiri bila belum ada layar: di Instabox jendela tampil di tab Computer, di server tampil lewat VNC 127.0.0.1:5901.
+Camoucat tetap satu paket sebagai cadangan bila login terminal ditolak Instagram, misalnya `ClientNeedsUpgradeError`: script menampilkan sebab persis lalu menawarkan Camoucat, atau langsung `sosial login NAMA --browser`. Di Linux installer otomatis memasang venv Camoucat di `~/workspace/camoucat-venv`, paket `camoucat[geoip]`, mengunduh browsernya, dan memasang layar virtual VNC. User tinggal pakai tanpa install manual lagi. Jendela Camoucat di Instabox tampil di tab Computer, di server tampil lewat VNC 127.0.0.1:5901.
 
-Termux asli tidak bisa menjalankan Camoucat: login di komputer lalu salin file sesinya, atau pakai cadangan `sosial login NAMA --sessionid`. Jalur password lama ada di `--password`. Hapus sesi lewat menu 9.
+Termux asli tidak bisa menjalankan Camoucat, tetapi login terminal tetap jalur utamanya. Cadangan terakhir `sosial login NAMA --sessionid`. Hapus sesi lewat menu 9.
 
 Variabel opsional: `PR_CAMOUCAT_PROFILE`, `PR_CAMOUCAT_PYTHON`.
 
@@ -78,9 +78,10 @@ Menu interaktif kebuka, ketik nomor lalu Enter:
 3. Lihat service aktif
 4. Lihat akun fleet
 5. Tambah akun IG fleet
-6. Login IG fleet, password diminta tersembunyi dan tidak disimpan
+6. Login IG fleet, username/email lalu password tersembunyi, tidak disimpan
 7. Lihat batas dan limit
 8. Keluar
+9. Logout sesi
 
 Ctrl+C atau EOF keluar bersih. Pilihan salah tidak bikin crash, menu
 digambar ulang. Hasil aksi tampil panel, Enter kembali ke menu. Key hanya

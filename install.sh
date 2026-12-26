@@ -531,7 +531,7 @@ else
      && camoucat_ready; then
     step_done "terpasang, Camoucat siap tinggal pakai"
   else
-    warn_panel "Camoucat belum beres, install lanjut. Ulangi installer untuk mencoba lagi, menu 6 belum bisa login browser sebelum itu."
+    warn_panel "Camoucat belum beres, install lanjut. Login terminal menu 6 tetap bisa, Camoucat hanya cadangan."
     step_done "terpasang, Camoucat belum beres" "!"
   fi
 fi
@@ -691,11 +691,11 @@ ask() { # pertanyaan, hasil di REPLY
 if has_tty && [ -s "$KEY_FILE" ] && ! has_session; then
   panel "LOGIN IG (opsional)" "$C_CYAN" \
     "Bisa dilewati, nanti lewat menu sosial: 5 lalu 6." \
-    "Login di jendela Camoucat. Script tidak membaca password." > /dev/tty
+    "Login langsung di terminal: username/email lalu password tersembunyi." > /dev/tty
   ask "Login sekarang? [y/N]"
   case "$REPLY" in
     y|Y)
-      ask "Username Instagram:"
+      ask "Username/email Instagram:"
       IG_USER="$REPLY"
       if [ -n "$IG_USER" ]; then
         run_logged "Mengaitkan akun" .venv/bin/python pr_worker.py add instagram "$IG_USER" \

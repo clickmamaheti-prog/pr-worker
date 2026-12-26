@@ -679,12 +679,13 @@ class InstagramExecutor:
     """
     Eksekutor aksi Instagram lewat fork instagrapi Reza.
     Sesi disimpan per akun dengan izin ketat dan dipakai ulang.
-    Password tidak disimpan. Login hanya lewat perintah login interaktif
-    atau sessionid yang Reza tempel sendiri di terminal.
+    Password tidak disimpan. Login utama lewat terminal: username atau
+    email lalu password tersembunyi. Camoucat dan sessionid cadangan.
     """
 
     def __init__(self, proxy: str = ""):
         self.proxy = proxy or os.environ.get("IG_PROXY", "") or _saved_proxy()
+        self.last_username = ""
         self.clients: Dict[str, Any] = {}
         self.unusable: Dict[str, Tuple[float, str]] = {}
         self._client_cls = None
@@ -812,14 +813,29 @@ class InstagramExecutor:
                 return False
             raise SessionCheckFailed(type(exc).__name__, _safe_detail(exc)) from exc
 
-    def login(self, username: str, sessionid: str = "", force: bool = False) -> str:
-        """Hasil "reused" bila sesi lama masih valid, "new" bila baru login."""
+    def login(self, username: str, sessionid: str = "", force: bool = False,
+              identifier: str = "") -> str:
+        """Hasil "reused" bila sesi lama masih valid, "new" bila baru login.
+
+        identifier boleh username atau email yang diketik di terminal.
+        Sesi selalu disimpan atas username asli akun sesudah terverifikasi.
+        """
+        identifier = (identifier or username).strip()
+        is_email = "@" in identifier and not identifier.startswith("@")
         username = normalize_username(username)
         path = self.session_path(username)
-        if not sessionid and self.reuse(username):
+        if not sessionid and not is_email and self.reuse(username):
+            self.last_username = username
             return "reused"
         if not sessionid and not force:
             self._guard(username)
+
+        password = ""
+        if not sessionid:
+            password = getpass.getpass(
+                c(f"Password Instagram {identifier}, tidak disimpan: ", PROMPT))
+            if not password:
+                raise LoginFailed("PasswordKosong", "Password kosong, login dibatalkan")
 
         cl = self._new_client()
         # Pakai identitas perangkat yang sama di setiap percobaan akun ini.
@@ -836,26 +852,49 @@ class InstagramExecutor:
         self._write(self._file(username, ".device"),
                     lambda p: p.write_text(json.dumps(identity)))
 
-        password = ""
         try:
             if sessionid:
                 if not cl.login_by_sessionid(sessionid.strip()):
                     raise RuntimeError("Login sessionid ditolak Instagram")
                 info = cl.account_info()
-                self._check_owner(username, getattr(info, "username", ""))
+                actual = normalize_username(getattr(info, "username", ""))
+                if not is_email:
+                    self._check_owner(username, actual)
+                elif actual:
+                    username = actual
+                    path = self.session_path(username)
             else:
-                password = getpass.getpass(
-                    c(f"Password Instagram @{username}, tidak disimpan: ", PROMPT))
                 try:
-                    if not cl.login(username, password):
+                    if not cl.login(identifier, password):
                         raise RuntimeError("Instagram tidak memberi sesi")
                 except Exception as exc:
-                    # Password sudah diterima tapi langkah sesudahnya gagal:
-                    # sesinya tetap disimpan supaya tidak perlu login ulang.
-                    if not getattr(cl, "sessionid", None):
+                    if type(exc).__name__ == "TwoFactorRequired" and sys.stdin.isatty():
+                        code = getpass.getpass(
+                            c("Kode verifikasi Instagram: ", PROMPT)).strip()
+                        if not code:
+                            raise
+                        if not cl.login(identifier, password,
+                                        verification_code=code):
+                            raise RuntimeError("Instagram tidak memberi sesi")
+                    elif not getattr(cl, "sessionid", None):
                         raise
-                    log_event("login_followup_failed", account=username,
-                              error=type(exc).__name__)
+                    else:
+                        # Password sudah diterima tapi langkah sesudahnya gagal:
+                        # sesinya tetap disimpan supaya tidak perlu login ulang.
+                        log_event("login_followup_failed", account=username,
+                                  error=type(exc).__name__)
+                try:
+                    info = cl.account_info()
+                    actual = normalize_username(getattr(info, "username", ""))
+                except Exception:
+                    actual = ""
+                    if is_email and not getattr(cl, "sessionid", None):
+                        raise
+                if actual and is_email:
+                    username = actual
+                    path = self.session_path(username)
+                elif actual:
+                    self._check_owner(username, actual)
         except LoginFailed:
             raise
         except Exception as exc:
@@ -869,6 +908,7 @@ class InstagramExecutor:
         self._file(username, ".fail").unlink(missing_ok=True)
         self.unusable.pop(username, None)
         self.clients[username] = cl
+        self.last_username = username
         return "new"
 
     def logout(self, username: str) -> bool:
@@ -1355,10 +1395,11 @@ def browser_hint(kind: str) -> str:
 
 def login_hint(kind: str) -> str:
     """Terjemahkan nama exception instagrapi jadi langkah berikutnya."""
-    sessionid = "sosial login NAMA (browser Camoucat)"
+    sessionid = "sosial login NAMA --browser (Camoucat cadangan)"
     if kind == "ClientNeedsUpgradeError":
-        return ("Instagram menolak login password lewat jalur ini. Mengulang password "
-                f"tidak akan membantu. Pakai: {sessionid}")
+        return ("Instagram menolak login password terminal dengan needs_upgrade, "
+                "walau profil aplikasi fork sudah paling baru. Jangan ulang "
+                f"berturut-turut. Cadangan: {sessionid}")
     if kind in LOGIN_COOLDOWN:
         return ("Instagram membatasi percobaan. Jangan diulang dulu, tunggu jedanya. "
                 f"Atau pakai: {sessionid}")
@@ -1366,7 +1407,7 @@ def login_hint(kind: str) -> str:
         return ("Ditolak sebagai password salah. Cek password; bila yakin benar, "
                 f"IP atau proxy bisa jadi sebabnya. Alternatif: {sessionid}")
     if kind == "TwoFactorRequired":
-        return f"Akun memakai 2FA. Login dengan: {sessionid}"
+        return f"Akun memakai 2FA. Masukkan kodenya saat diminta, atau cadangan: {sessionid}"
     if "Challenge" in kind or "Checkpoint" in kind:
         return "Instagram minta verifikasi. Selesaikan di aplikasi Instagram dulu."
     if "Connection" in kind or "Proxy" in kind:
@@ -1403,7 +1444,7 @@ def _ask_yes(question: str) -> bool:
 
 
 def browser_login(executor: "InstagramExecutor", name: str, fresh: bool) -> Optional[int]:
-    """Jalur utama. None berarti user memilih cadangan sessionid."""
+    """Cadangan Camoucat. None berarti user memilih cadangan sessionid."""
     if not fresh and executor.reuse(name):
         return _session_saved(name, "reused")
     profile = camoucat_profile(name)
@@ -1436,9 +1477,11 @@ def browser_login(executor: "InstagramExecutor", name: str, fresh: bool) -> Opti
 
 def cmd_login(args: argparse.Namespace) -> int:
     executor = InstagramExecutor(proxy=args.proxy)
-    name = normalize_username(args.username)
-    ask_sessionid = bool(args.sessionid)
-    if not ask_sessionid and not getattr(args, "password", False):
+    identifier = str(args.username).strip()
+    name = normalize_username(identifier)
+    # Jalur utama: terminal, username/email lalu password tersembunyi.
+    # Camoucat hanya bila --browser, atau ditawarkan sesudah terminal ditolak.
+    if getattr(args, "browser", False):
         try:
             code = browser_login(executor, name, getattr(args, "fresh", False))
         except SessionCheckFailed as exc:
@@ -1447,7 +1490,9 @@ def cmd_login(args: argparse.Namespace) -> int:
             return 1
         if code is not None:
             return code
-        ask_sessionid = True
+        args.sessionid = True
+    ask_sessionid = bool(args.sessionid)
+    force = bool(getattr(args, "force", False))
     while True:
         sessionid = ""
         if ask_sessionid:
@@ -1457,24 +1502,40 @@ def cmd_login(args: argparse.Namespace) -> int:
                 print(c("Batal.", HINT))
                 return 1
         try:
-            result = executor.login(name, sessionid=sessionid,
-                                    force=getattr(args, "force", False))
+            result = executor.login(name, sessionid=sessionid, force=force,
+                                    identifier=identifier)
             break
         except SessionCheckFailed as exc:
             _login_panel("SESI BELUM BISA DICEK", exc, executor.proxy,
                          "Sesi tetap tersimpan dan password tidak diminta. Cek lagi nanti.")
             return 1
-        except LoginError as exc:  # KeyboardInterrupt sengaja tidak ditangkap
-            blocked = isinstance(exc, LoginBlocked)
-            log_event("login_blocked" if blocked else "login_failed",
-                      account=name, error=exc.kind)
-            _login_panel("LOGIN DITAHAN" if blocked else "LOGIN BELUM BERHASIL",
-                         exc, executor.proxy)
-            offer = exc.kind in {"ClientNeedsUpgradeError", "TwoFactorRequired", *LOGIN_COOLDOWN}
-            if ask_sessionid or not offer or not _ask_yes("Login pakai sessionid sekarang?"):
+        except LoginBlocked as exc:
+            log_event("login_blocked", account=name, error=exc.kind)
+            _login_panel("LOGIN DITAHAN", exc, executor.proxy)
+            if ask_sessionid or force or not _ask_yes(
+                    "Tetap coba login terminal sekali sekarang?"):
                 return 1
-            ask_sessionid = True
-    return _session_saved(name, result)
+            force = True
+            continue
+        except LoginError as exc:  # KeyboardInterrupt sengaja tidak ditangkap
+            log_event("login_failed", account=name, error=exc.kind)
+            _login_panel("LOGIN BELUM BERHASIL", exc, executor.proxy)
+            if ask_sessionid:
+                return 1
+            if _ask_yes("Login pakai Camoucat sebagai cadangan?"):
+                try:
+                    code = browser_login(executor, name,
+                                         getattr(args, "fresh", False))
+                except SessionCheckFailed as sexc:
+                    _login_panel("SESI BELUM BISA DICEK", sexc, executor.proxy,
+                                 "Sesi tetap tersimpan, tidak perlu login. Cek lagi nanti.")
+                    return 1
+                if code is not None:
+                    return code
+                ask_sessionid = True
+                continue
+            return 1
+    return _session_saved(executor.last_username or name, result)
 
 
 def cmd_logout(args: argparse.Namespace) -> int:
@@ -1874,22 +1935,24 @@ def cmd_menu(args: argparse.Namespace) -> int:
                 _menu_run_action("TAMBAH AKUN", lambda: cmd_add(
                     argparse.Namespace(platform="instagram", usernames=username)), capture=True)
             elif choice == "6":
-                username = _menu_ask("Username IG fleet: ")
+                username = _menu_ask("Username/email IG fleet: ")
                 if not username:
                     message = "Username kosong, dibatalkan."
                     continue
-                # Password diminta getpass di dalam cmd_login, tidak ditampilkan,
-                # tidak disimpan, tidak dilog. Aksi ini tidak dicapture supaya
-                # prompt getpass tetap jalan di terminal.
+                # Login terminal langsung: password diminta getpass di dalam
+                # cmd_login, tidak ditampilkan, tidak disimpan, tidak dilog.
+                # Aksi ini tidak dicapture supaya prompt tetap jalan di terminal.
                 _menu_run_action("LOGIN IG", lambda: cmd_login(
-                    argparse.Namespace(username=username, sessionid=False, proxy="")))
+                    argparse.Namespace(username=username, sessionid=False,
+                                       browser=False, password=True,
+                                       fresh=False, force=False, proxy="")))
             elif choice == "9":
                 _menu_run_action("LOGOUT SESI", menu_logout)
             elif choice == "7":
                 _menu_run_action("BATAS DAN LIMIT", lambda: cmd_limits(
                     argparse.Namespace(usernames="")), capture=True)
             else:
-                message = "Pilihan tidak dikenal, ketik nomor 1 sampai 8."
+                message = "Pilihan tidak dikenal, ketik nomor 1 sampai 9."
         except EOFError:
             print("\n" + c("Keluar.", HINT))
             return 0
@@ -1948,7 +2011,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true",
                    help="Coba password walau masih dalam jeda sesudah gagal")
     p.add_argument("--password", action="store_true",
-                   help="Jalur lama: password lewat instagrapi, bukan browser")
+                   help="Login terminal username/email dan password (bawaan)")
+    p.add_argument("--browser", action="store_true",
+                   help="Cadangan: login lewat jendela Camoucat")
     p.add_argument("--fresh", action="store_true",
                    help="Hapus cookie Instagram di profil Camoucat lalu login ulang")
     p.set_defaults(func=cmd_login)
