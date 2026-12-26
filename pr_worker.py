@@ -1266,12 +1266,58 @@ def claim_profile(profile: Path, owner: str) -> None:
         pass
 
 
+def ensure_display(env: dict) -> dict:
+    """Pastikan ada layar yang bisa dilihat user, tanpa install manual.
+
+    Urutan: layar yang sudah ada, desktop :1 yang sudah jalan (Instabox
+    tab Computer), nyalakan desktop Instabox, terakhir Xvnc lokal yang
+    bisa dibuka lewat tunnel VNC. Xvfb sendirian tidak dipakai karena
+    jendelanya tidak terlihat user.
+    """
+    if env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return env
+    socket = Path("/tmp/.X11-unix/X1")
+    if socket.exists():
+        return {**env, "DISPLAY": ":1"}
+    starter = shutil.which("instabox-desktop")
+    if starter:
+        print(c("Menyalakan desktop Instabox. Buka tab Computer untuk melihat "
+                "jendela login.", WARN))
+        try:
+            subprocess.run([starter], input="start\n1280x900\n\n", text=True,
+                           capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        for _ in range(100):
+            if socket.exists():
+                return {**env, "DISPLAY": ":1"}
+            time.sleep(0.1)
+    xvnc = shutil.which("Xvnc")
+    if xvnc:
+        print(c("Menyalakan layar virtual VNC di 127.0.0.1:5901. Buka lewat "
+                "tunnel VNC untuk melihat jendela login.", WARN))
+        try:
+            subprocess.Popen(
+                [xvnc, ":1", "-geometry", "1280x900", "-depth", "24",
+                 "-rfbport", "5901", "-localhost", "-SecurityTypes", "None",
+                 "-AlwaysShared", "-desktop", "pr-worker", "-nolisten", "tcp"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
+        for _ in range(100):
+            if socket.exists():
+                return {**env, "DISPLAY": ":1"}
+            time.sleep(0.1)
+    return env
+
+
 def camoucat_sessionid(username: str, proxy: str, profile: Path, fresh: bool) -> str:
     python = find_camoucat()
     command = [python, str(CAMOUCAT_HELPER), "--profile", str(profile), "--user", username]
     if fresh:
         command.append("--fresh")
-    env = {**os.environ, "PR_PROXY": proxy}
+    env = ensure_display({**os.environ, "PR_PROXY": proxy})
     # stdout ditangkap (berisi cookie), stderr langsung ke layar.
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, text=True)
     lines = [line for line in result.stdout.splitlines() if line.startswith('{"ok"')]
@@ -1294,7 +1340,8 @@ def browser_hint(kind: str) -> str:
     if kind == "BrowserBelumDiunduh":
         return f"Unduh browsernya sekali: {CAMOUCAT_VENV}/bin/camoucat fetch"
     if kind == "TidakAdaLayar":
-        return "Jalankan dari terminal di desktop, VNC, atau X11 supaya jendela tampil."
+        return ("Tidak ada desktop atau VNC yang bisa dinyalakan. Di Instabox buka "
+                "tab Computer, di server pasang tigervnc, lalu pilih 6 lagi.")
     if kind == "ProfilSedangDipakai":
         return "Tutup Camoucat lain yang memakai profil itu, lalu pilih 6 lagi."
     if kind == "ProxyBermasalah":

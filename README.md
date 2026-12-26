@@ -54,13 +54,7 @@ Butuh Python 3.11 atau lebih baru.
 
 Menu 6 (atau `sosial login NAMA`) membuka Camoucat dengan profil persisten `~/workspace/camoucat-profile`. Login di jendela itu; cookie sesi diambil otomatis, disimpan ke `~/.config/pr-social/sessions`, dan dipakai ulang worker. Proxy Webshare tersimpan dipakai browser dan worker. Script tidak membaca password.
 
-Pasang Camoucat sekali (Linux, macOS, Windows; butuh layar):
-
-```bash
-python3 -m venv ~/workspace/camoucat-venv
-~/workspace/camoucat-venv/bin/pip install "camoucat[geoip]"
-~/workspace/camoucat-venv/bin/camoucat fetch
-```
+Installer satu paket: di Linux installer otomatis memasang venv Camoucat di `~/workspace/camoucat-venv`, paket `camoucat[geoip]`, mengunduh browsernya, dan memasang layar virtual VNC. User tinggal pakai menu 6 tanpa install manual lagi. Menu 6 menyalakan desktop sendiri bila belum ada layar: di Instabox jendela tampil di tab Computer, di server tampil lewat VNC 127.0.0.1:5901.
 
 Termux asli tidak bisa menjalankan Camoucat: login di komputer lalu salin file sesinya, atau pakai cadangan `sosial login NAMA --sessionid`. Jalur password lama ada di `--password`. Hapus sesi lewat menu 9.
 

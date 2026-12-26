@@ -334,15 +334,15 @@ else
   if command -v apt-get >/dev/null 2>&1; then
     SUDO=""
     [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-    PKG_INSTALL="$SUDO apt-get update; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-venv python3-pip git build-essential libffi-dev libssl-dev libjpeg-dev zlib1g-dev pkg-config"
+    PKG_INSTALL="$SUDO apt-get update; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-venv python3-pip git build-essential libffi-dev libssl-dev libjpeg-dev zlib1g-dev pkg-config xvfb tigervnc-standalone-server"
   elif command -v dnf >/dev/null 2>&1; then
     SUDO=""
     [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-    PKG_INSTALL="$SUDO dnf install -y python3 git gcc rust cargo libffi-devel openssl-devel libjpeg-turbo-devel zlib-devel pkgconf-pkg-config"
+    PKG_INSTALL="$SUDO dnf install -y python3 git gcc rust cargo libffi-devel openssl-devel libjpeg-turbo-devel zlib-devel pkgconf-pkg-config xorg-x11-server-Xvfb tigervnc-server"
   elif command -v pacman >/dev/null 2>&1; then
     SUDO=""
     [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-    PKG_INSTALL="$SUDO pacman -Sy --noconfirm python git base-devel rust libffi openssl libjpeg-turbo zlib pkgconf"
+    PKG_INSTALL="$SUDO pacman -Sy --noconfirm python git base-devel rust libffi openssl libjpeg-turbo zlib pkgconf xorg-server-xvfb tigervnc"
   else
     PKG_INSTALL=""
   fi
@@ -391,8 +391,8 @@ if [ "$SIMULATE" = 1 ]; then
   step_done "python dan git siap"
   step_begin 2 "Clone atau update repo"
   step_done "siap"
-  step_begin 3 "Venv dan dependency Python"
-  step_done "terpasang"
+  step_begin 3 "Venv, dependency, dan Camoucat"
+  step_done "terpasang, tinggal pakai"
   step_begin 4 "Folder config dan sesi"
   step_done "izin ketat"
   panel "API KEY PR.SOCIAL" "$C_MAGENTA" \
@@ -431,7 +431,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   panel "LANGKAH INSTALL" "$C_ORANGE" \
     "[1] Paket sistem" \
     "[2] Clone atau update repo" \
-    "[3] Venv dan dependency Python" \
+    "[3] Venv, dependency, dan Camoucat satu paket" \
     "[4] Folder config dan sesi" \
     "[5] API key" \
     "[6] Cek kesehatan" \
@@ -499,8 +499,8 @@ fi
 cd "$INSTALL_DIR"
 step_done "siap"
 
-# --- tahap 3: venv dan requirements -------------------------------------------
-step_begin 3 "Venv dan dependency Python"
+# --- tahap 3: venv, requirements, dan Camoucat satu paket ---------------------
+step_begin 3 "Venv, dependency, dan Camoucat"
 if ! venv_ok .; then
   run_logged "Membuat venv" "$PY" -m venv --clear .venv \
     || die "buat venv gagal. Di Linux pasang python3-venv, di Termux ulangi pkg install python."
@@ -509,7 +509,32 @@ run_logged "Upgrade pip" .venv/bin/python -m pip install --upgrade pip || true
 run_logged "Memasang dependency Python, bisa lama di HP" \
   .venv/bin/python -m pip install -r requirements.txt \
   || die "pip install gagal, biasanya dependency build kurang. Cek akhir log di bawah lalu ulangi installer."
-step_done "terpasang"
+# Satu paket: user tinggal pakai menu 6, tanpa install Camoucat manual.
+# Termux asli tidak punya build Camoucat, jadi dilewati di sana.
+CAMO_VENV="$HOME/workspace/camoucat-venv"
+camoucat_ready() {
+  [ -x "$CAMO_VENV/bin/python" ] && "$CAMO_VENV/bin/python" -c '
+import camoucat.sync_api
+from camoucore.camoucat.pkgman import camoucat_path
+camoucat_path(download_if_missing=False)
+' >/dev/null 2>&1
+}
+if [ "$IS_TERMUX" = 1 ]; then
+  step_done "terpasang, Camoucat dilewati di Termux"
+elif camoucat_ready; then
+  step_done "terpasang, Camoucat sudah siap"
+else
+  mkdir -p "$HOME/workspace"
+  if { [ -x "$CAMO_VENV/bin/python" ] || run_logged "Membuat venv Camoucat" "$PY" -m venv "$CAMO_VENV"; } \
+     && run_logged "Memasang paket Camoucat" "$CAMO_VENV/bin/pip" install "camoucat[geoip]" \
+     && run_logged "Mengunduh browser Camoucat, bisa lama" "$CAMO_VENV/bin/camoucat" fetch \
+     && camoucat_ready; then
+    step_done "terpasang, Camoucat siap tinggal pakai"
+  else
+    warn_panel "Camoucat belum beres, install lanjut. Ulangi installer untuk mencoba lagi, menu 6 belum bisa login browser sebelum itu."
+    step_done "terpasang, Camoucat belum beres" "!"
+  fi
+fi
 
 # --- tahap 4: folder config dan sesi, izin ketat ------------------------------
 step_begin 4 "Folder config dan sesi"
